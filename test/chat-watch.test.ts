@@ -16,7 +16,8 @@ function setup(history: Msg[], unread = 0) {
   // runs once, right after the next im.dialog.messages.get answers: a change landing between two reads
   let afterRead: (() => void) | null = null;
   const fx = stubFetch((method, params) => {
-    if (method === "im.dialog.get") return [200, { result: { name: "Объект Лесной" } }];
+    if (method === "im.dialog.get") return [200, { result: { name: /^\d+$/.test(String(params.DIALOG_ID)) ? "" : "Объект Лесной" } }];
+    if (method === "im.user.get" && String(params.ID) === "2") return [200, { result: { id: 2, name: "Мария" } }];
     if (method === "im.dialog.messages.get") {
       const hook = afterRead;
       afterRead = null;
@@ -263,4 +264,16 @@ for (const [label, history] of [["after an existing message", [{ id: 1, author_i
     assert.match(events[0].content, /more messages follow/);
     assert.equal(changes(events).length, 0);
   } finally { done(); }
+});
+
+test("a 1-on-1 dialog is titled with the other user's name, not their id", async () => {
+  const { watcher, notices, done } = setup([{ id: 10, author_id: 2, text: "привет" }]);
+  try {
+    const sub = await watcher.subscribe("2");
+    assert.equal(sub.title, "Мария");
+    assert.deepEqual(notices.map((n) => n.meta), [{ event: "subscribed", dialog_id: "2", chat_title: "Мария" }]);
+    assert.match(notices[0].content, /^Subscribed to «Мария»/);
+  } finally {
+    done();
+  }
 });
