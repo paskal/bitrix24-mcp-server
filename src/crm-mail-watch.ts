@@ -155,7 +155,7 @@ export function describeMail(a: Activity): string {
   const owner = kind
     ? `${kind} ${String(a.OWNER_ID)}`
     : `CRM record type ${String(a.OWNER_TYPE_ID)} id ${String(a.OWNER_ID)}`;
-  const lines = [`#${String(a.ID)} ${direction(a.DIRECTION)}, ${String(a.START_TIME ?? a.CREATED ?? "")}, filed on ${owner}`];
+  const lines = [`#${String(a.ID)} ${direction(a.DIRECTION)}, ${String(a.START_TIME || a.CREATED || "")}, filed on ${owner}`];
   const addresses = (["from", "to", "cc"] as const)
     .filter((k) => String(meta[k] ?? "").trim())
     .map((k) => `${k[0].toUpperCase()}${k.slice(1)}: ${String(meta[k]).trim()}`);
