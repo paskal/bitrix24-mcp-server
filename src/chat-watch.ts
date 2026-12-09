@@ -274,9 +274,13 @@ export class ChatWatcher {
     return { next, lines, ids };
   }
 
+  // A 1-on-1 dialog is addressed by the other user's id and has an empty name of its own,
+  // so its title is that user's name.
   private async dialogTitle(dialogId: string): Promise<string> {
+    const method = /^\d+$/.test(dialogId) ? "im.user.get" : "im.dialog.get";
+    const params = method === "im.user.get" ? { ID: dialogId } : { DIALOG_ID: dialogId };
     try {
-      const resp = await this.client.call<{ name?: string }>("im.dialog.get", { DIALOG_ID: dialogId });
+      const resp = await this.client.call<{ name?: string }>(method, params);
       return resp.result?.name ? String(resp.result.name) : dialogId;
     } catch {
       return dialogId;
