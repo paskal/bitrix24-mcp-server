@@ -12,6 +12,7 @@ interface Mail {
   bindings: Array<[number, number]>;
   direction: 1 | 2;
   provider?: string;
+  start?: string;
   subject: string;
   body?: string;
   from?: string;
@@ -66,7 +67,8 @@ function setup(mails: Mail[], owners: string[] = ["lead:10", "deal:20"]) {
         OWNER_ID: String(m.owner[1]),
         PROVIDER_ID: m.provider ?? "CRM_EMAIL",
         DIRECTION: String(m.direction),
-        START_TIME: "2026-01-01T10:00:00+03:00",
+        START_TIME: m.start ?? "2026-01-01T10:00:00+03:00",
+        CREATED: "2026-01-02T09:00:00+03:00",
         SUBJECT: m.subject,
         DESCRIPTION: m.body ?? "",
         DESCRIPTION_TYPE: "3",
@@ -206,6 +208,16 @@ test("an e-mail whose primary owner is another kind of CRM record names its type
     crm.push({ id: 101, owner: [31, 9], bindings: [[31, 9], deal], direction: 1, subject: "invoice" });
     await watcher.poll();
     assert.match(events[0].content, /#101 incoming, .*, filed on CRM record type 31 id 9\n/);
+  } finally { done(); }
+});
+
+test("an e-mail with an empty start time shows when it was created", async () => {
+  const { crm, events, watcher, done } = setup([]);
+  try {
+    await watcher.subscribe("deal", "20");
+    crm.push({ id: 101, owner: deal, bindings: [deal], direction: 1, subject: "added through REST", start: "" });
+    await watcher.poll();
+    assert.match(events[0].content, /#101 incoming, 2026-01-02T09:00:00\+03:00, filed on deal 20/);
   } finally { done(); }
 });
 
