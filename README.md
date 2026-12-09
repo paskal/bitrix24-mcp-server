@@ -1,6 +1,6 @@
 # Bitrix24 MCP Server
 
-An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assistants. Provides 50 tools for managing tasks, CRM entities, call recordings (incl. local transcription), users, workgroups, and Knowledge Base articles via Bitrix24's inbound webhook API.
+An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assistants. Provides 53 tools for managing tasks, CRM entities, call recordings (incl. local transcription), users, workgroups, and Knowledge Base articles via Bitrix24's inbound webhook API.
 
 ## Tools
 
@@ -64,6 +64,13 @@ Push new chat messages into a running Claude Code session instead of re-reading 
 - `bitrix24_im_watch_subscribe` — start watching a dialog (`chatNNN` or a user id) for new messages, edits and reactions; history is not replayed
 - `bitrix24_im_watch_unsubscribe` — stop watching a dialog
 - `bitrix24_im_watch_list` — list watched dialogs with the last message id seen
+
+### CRM e-mail subscriptions (3)
+Push new e-mails filed on a CRM lead, deal, contact or company into a running Claude Code session. See [Receiving new CRM e-mails](#receiving-new-crm-e-mails).
+
+- `bitrix24_crm_mail_watch_subscribe` — start watching a CRM owner for new incoming and outgoing e-mails; history is not replayed
+- `bitrix24_crm_mail_watch_unsubscribe` — stop watching an owner
+- `bitrix24_crm_mail_watch_list` — list watched owners with the newest e-mail id seen
 
 ### Knowledge Base (4, optional)
 Requires the third-party marketplace app [«База знаний и тестирование» by IT-Solution](https://it-solution.ru/b24apps/prilozhenie_bitrix24_baza_znanii/) installed on your portal. Bitrix24's native REST API does not expose knowledge base content — this app fills the gap with its own REST API.
@@ -217,7 +224,7 @@ Add to your project's `.mcp.json`:
 
 ### Receiving new chat messages
 
-The server is also a [Claude Code channel](https://code.claude.com/docs/en/channels-reference): it can push new messages from subscribed chats into a running session, where new messages, edits and reactions arrive as `<channel source="bitrix24" event="…" dialog_id="…" chat_title="…">` events. The session subscribes to the chats its work depends on and decides what each event calls for, from telling you to replying in the chat. While Claude is busy, events queue and arrive together on its next turn.
+The server is also a [Claude Code channel](https://code.claude.com/docs/en/channels-reference): it can push new messages from subscribed chats and new e-mails on subscribed CRM owners into a running session, where new messages, edits and reactions arrive as `<channel source="bitrix24" event="…" dialog_id="…" chat_title="…">` events. The session subscribes to the chats its work depends on and decides what each event calls for, from telling you to replying in the chat. While Claude is busy, events queue and arrive together on its next turn.
 
 Custom channels are a Claude Code research preview, so the session has to be started with the development flag, naming the server key from your `.mcp.json`:
 
@@ -236,9 +243,15 @@ Subscribe from the session with `bitrix24_im_watch_subscribe`, or list dialogs t
 
 The server polls `im.dialog.messages.get` only while at least one dialog is subscribed, and skips messages written by the webhook owner. Edits, deletions and reactions on a chat's latest 50 messages arrive as `event="changes"` events. Reactions on the owner's own messages are reported, and the owner's own edits and reactions are skipped. Subscriptions live as long as the server process, so they end with the session.
 
+### Receiving new CRM e-mails
+
+The same channel carries e-mails filed on CRM owners. Subscribe from the session with `bitrix24_crm_mail_watch_subscribe`, giving the owner type (`lead`, `deal`, `contact` or `company`) and its id. Each pass, the server lists the owner's `CRM_EMAIL` activities through `crm.activity.list` and pushes the new ones as one `<channel source="bitrix24" event="crm_mail" owner_type="…" owner_id="…" activity_ids="…">` event per owner. The event carries the id, time, direction, sender and recipients, subject, attachment names (inline signature logos left out) and the opening of the text of each e-mail. Both incoming and outgoing e-mails are reported, the webhook owner's included.
+
+An e-mail counts as filed on an owner when it is bound to it, so one that Bitrix24 moves from a lead to the deal made from it is still found. A thread is often filed partly on the lead and partly on the deal, so subscribe to both: an e-mail seen through two subscriptions is delivered once. A subscription on the contact finds only e-mails bound to the contact, which a lead or deal thread often is not. Only mail recorded as a CRM activity arrives: a message sent from a mail client whose mailbox does not save it to the CRM is not reported, though a reply quoting it is. The poll interval is `B24_WATCH_INTERVAL_SEC`, shared with the chats.
+
 ### Verify
 
-After restarting Claude Code, run `/mcp` to confirm the server is connected. You should see 46 tools, or 50 if the Knowledge Base token is configured.
+After restarting Claude Code, run `/mcp` to confirm the server is connected. You should see 49 tools, or 53 if the Knowledge Base token is configured.
 
 ## Development
 
@@ -297,6 +310,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | \
 src/
   index.ts            # entry point, auth, stdio transport, channel capability
   chat-watch.ts       # chat subscriptions: polls dialogs, pushes new messages as channel events
+  crm-mail-watch.ts   # CRM e-mail subscriptions: polls e-mail activities on owners, pushes new e-mails
   bitrix-client.ts    # REST client with rate limiting (2 req/s) and pagination
   kb-client.ts        # IT-Solution KB API client (optional, activated by token)
   types.ts            # helpers (textResult, errorResult, zId, status/priority maps)
