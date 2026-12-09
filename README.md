@@ -30,7 +30,7 @@ An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assi
 - `bitrix24_crm_deal_list` / `bitrix24_crm_deal_get` — deals
 - `bitrix24_crm_contact_list` / `bitrix24_crm_contact_get` — contacts
 - `bitrix24_crm_lead_list` / `bitrix24_crm_lead_get` — leads
-- `bitrix24_crm_activity_list` — timeline activities (calls/emails/SMS) on a lead/deal; call log with direction, duration, recording files
+- `bitrix24_crm_activity_list` — timeline activities (calls/emails/SMS) bound to a lead/deal, including those kept on the other one; call log with direction, duration, recording files
 - `bitrix24_voximplant_statistic_get` — telephony call stats (duration, in/out, recording file id, transcript status)
 - `bitrix24_crm_timeline_comment_list` — manual timeline comments (manager notes)
 

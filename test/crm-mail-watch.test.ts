@@ -308,8 +308,18 @@ test("mailText turns HTML, BB-code and plain bodies into one line of text", () =
   assert.equal(mailText("plain  <b>kept</b>", "1"), "plain <b>kept</b>");
 });
 
-// The event instructions read an e-mail filed on any record type through this override.
-test("bitrix24_crm_activity_list lets the filter's owner replace ownerType and ownerId", async () => {
+// Sessions read a subscribed owner's e-mail with this tool, so it must see what the watcher sees: every
+// activity bound to the owner, not only those whose primary owner it is.
+test("bitrix24_crm_activity_list lists activities by binding to the owner, with the extra filter merged", async () => {
+  const fx = stubFetch(() => [200, { result: [] }]);
+  try {
+    const tool = captureTools(registerCrmActivityTools, newClient());
+    await tool("bitrix24_crm_activity_list")({ ownerType: "lead", ownerId: "10", filter: { ID: 101 }, resolveFiles: false });
+    assert.deepEqual(fx.calls[0].params.filter, { BINDINGS: [{ OWNER_TYPE_ID: 1, OWNER_ID: 10 }], ID: 101 });
+  } finally { fx.restore(); }
+});
+
+test("bitrix24_crm_activity_list lists by the filter's primary owner instead, reaching other record types", async () => {
   const fx = stubFetch(() => [200, { result: [] }]);
   try {
     const tool = captureTools(registerCrmActivityTools, newClient());

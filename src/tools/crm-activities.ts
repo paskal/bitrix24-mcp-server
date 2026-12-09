@@ -8,11 +8,22 @@ import { resolveActivityAttachments } from "../attachments.js";
 export const OWNER_TYPE_ID: Record<string, number> = { lead: 1, deal: 2, contact: 3, company: 4 };
 export const zOwnerType = z.enum(["lead", "deal", "contact", "company"]);
 
+// Bindings, not the primary owner: Bitrix moves e-mails and calls between a lead and its deal and keeps them
+// bound to both, and OWNER_TYPE_ID/OWNER_ID alone would miss those on the other one. A filter that names a
+// primary owner replaces the owner altogether, the one way to reach a record of a type zOwnerType does not take.
+export function ownerFilter(ownerType: string, ownerId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const owner = { OWNER_TYPE_ID: OWNER_TYPE_ID[ownerType], OWNER_ID: parseInt(ownerId) };
+  if ("OWNER_TYPE_ID" in extra || "OWNER_ID" in extra) return { ...owner, ...extra };
+  return { BINDINGS: [owner], ...extra };
+}
+
 export function registerCrmActivityTools(server: McpServer, client: BitrixClient): void {
   server.tool(
     "bitrix24_crm_activity_list",
     "List timeline activities (calls, emails, SMS, meetings) on a CRM lead/deal/contact/company. " +
       "Use this to see a lead's call log: each phone call is one activity. " +
+      "It lists every activity bound to the owner, as its timeline shows them, including ones whose primary owner " +
+      "(OWNER_TYPE_ID/OWNER_ID in the result) is another record, such as a lead's e-mails kept on the deal made from it. " +
       "Key fields: TYPE_ID (2=call, 4=email, 6=SMS, 1=meeting, 3=task), PROVIDER_TYPE_ID ('CALL' for phone), " +
       "DIRECTION (1=incoming, 2=outgoing), START_TIME/END_TIME (subtract for duration), RESPONSIBLE_ID (the manager). " +
       "FILES are ATTACHMENTS, not just call recordings: on an email activity they are the documents that were sent or " +
@@ -38,7 +49,9 @@ export function registerCrmActivityTools(server: McpServer, client: BitrixClient
         .optional()
         .describe(
           "Extra filter merged with the owner, e.g. {PROVIDER_TYPE_ID: 'CALL'} for calls only, {PROVIDER_ID: 'CRM_EMAIL'} " +
-            "for emails, {COMPLETED: 'Y'}, {DIRECTION: 2} for outgoing. Date-bound filters accept full ISO timestamps and " +
+            "for emails, {COMPLETED: 'Y'}, {DIRECTION: 2} for outgoing. An OWNER_TYPE_ID or OWNER_ID here replaces " +
+            "the owner and lists by primary owner instead of binding, which also reaches a record of a type ownerType " +
+            "does not take: {OWNER_TYPE_ID: 31, OWNER_ID: 9} for a smart invoice. Date-bound filters accept full ISO timestamps and " +
             "are honoured: {'>=CREATED': '2026-07-20T00:00:00+03:00'}, {'<CREATED': '...'}, {'>CREATED': '...'} " +
             "(verified 2026-07-28; the filter is posted as JSON so there is no key-encoding trap).",
         ),
@@ -63,7 +76,7 @@ export function registerCrmActivityTools(server: McpServer, client: BitrixClient
         const { items, total } = await client.callList<Record<string, unknown>>(
           "crm.activity.list",
           {
-            filter: { OWNER_TYPE_ID: OWNER_TYPE_ID[args.ownerType], OWNER_ID: parseInt(args.ownerId), ...(args.filter ?? {}) },
+            filter: ownerFilter(args.ownerType, args.ownerId, args.filter),
             select: args.select ?? [
               "ID", "OWNER_ID", "OWNER_TYPE_ID", "TYPE_ID", "PROVIDER_ID", "PROVIDER_TYPE_ID",
               "SUBJECT", "DIRECTION", "START_TIME", "END_TIME", "COMPLETED", "RESPONSIBLE_ID", "FILES",
