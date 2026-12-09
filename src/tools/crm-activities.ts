@@ -5,8 +5,8 @@ import { textResult, errorResult, zId } from "../types.js";
 import { resolveActivityAttachments } from "../attachments.js";
 
 // CRM owner-type names → Bitrix OWNER_TYPE_ID (used by crm.activity.list)
-const OWNER_TYPE_ID: Record<string, number> = { lead: 1, deal: 2, contact: 3, company: 4 };
-const zOwnerType = z.enum(["lead", "deal", "contact", "company"]);
+export const OWNER_TYPE_ID: Record<string, number> = { lead: 1, deal: 2, contact: 3, company: 4 };
+export const zOwnerType = z.enum(["lead", "deal", "contact", "company"]);
 
 export function registerCrmActivityTools(server: McpServer, client: BitrixClient): void {
   server.tool(
