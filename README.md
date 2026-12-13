@@ -1,6 +1,6 @@
 # Bitrix24 MCP Server
 
-An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assistants. Provides 53 tools for managing tasks, CRM entities, call recordings (incl. local transcription), users, workgroups, and Knowledge Base articles via Bitrix24's inbound webhook API.
+An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assistants. Provides 54 tools for managing tasks, CRM entities, call recordings (incl. local transcription), users, workgroups, and Knowledge Base articles via Bitrix24's inbound webhook API.
 
 ## Tools
 
@@ -57,6 +57,14 @@ Pick by need: **fast** for the quick gist (cheap, never hallucinates, but rough)
 - `bitrix24_user_get` — get user(s) by ID or filter
 - `bitrix24_user_search` — search users by name
 - `bitrix24_workgroup_list` — list workgroups and projects
+
+### Chat (9)
+- `bitrix24_im_chat_list` / `bitrix24_im_chat_search` — list recent dialogs, find a chat by name
+- `bitrix24_im_chat_messages` — read a dialog's messages with reactions and attachments
+- `bitrix24_im_file_get` — fetch a file attached to a chat message
+- `bitrix24_im_message_send` / `bitrix24_im_message_update` / `bitrix24_im_message_delete` — post, edit and delete messages
+- `bitrix24_im_post_file` — post local files into a chat
+- `bitrix24_im_message_react` — put a reaction (✅, 👍 and the rest of Bitrix's set) on a message or take it off
 
 ### Chat subscriptions (3)
 Push new chat messages into a running Claude Code session instead of re-reading the chat. See [Receiving new chat messages](#receiving-new-chat-messages).
@@ -251,7 +259,7 @@ An e-mail counts as filed on an owner when it is bound to it, so one that Bitrix
 
 ### Verify
 
-After restarting Claude Code, run `/mcp` to confirm the server is connected. You should see 49 tools, or 53 if the Knowledge Base token is configured.
+After restarting Claude Code, run `/mcp` to confirm the server is connected. You should see 50 tools, or 54 if the Knowledge Base token is configured.
 
 ## Development
 
