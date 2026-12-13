@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { BitrixClient } from "../bitrix-client.js";
+import { BitrixApiError, type BitrixClient } from "../bitrix-client.js";
 import { textResult, errorResult } from "../types.js";
 
 // Default ceiling on how many images bitrix24_im_chat_messages inlines per read,
@@ -21,6 +21,23 @@ type ContentBlock =
 // reply — a 👍 on «дозаполнив?» is a "yes" — so a chat read that drops them misreads
 // the conversation (caught 2026-08-28).
 export const REACTION_TYPES = ["LIKE", "KISS", "LAUGH", "ANGRY", "CRY", "FACEPALM", "WONDER"] as const;
+
+// The reaction codes of the newer IM reaction set (im.v2.Chat.Message.Reaction.*), with the emoji
+// the web client shows for each. Bitrix documents this list for imbot.v2.Chat.Message.Reaction.add
+// and says it may change, so a code missing here is still passed through to Bitrix.
+export const REACTION_EMOJI: Readonly<Record<string, string>> = {
+  like: "👍", dislike: "👎", faceWithTearsOfJoy: "😂", redHeart: "❤️", neutralFace: "😐", fire: "🔥",
+  cry: "😢", slightlySmilingFace: "🙂", winkingFace: "😉", laugh: "😆", kiss: "😘", wonder: "😲",
+  slightlyFrowningFace: "🙁", loudlyCryingFace: "😭", faceWithStuckOutTongue: "😛",
+  faceWithStuckOutTongueAndWinkingEye: "😜", smilingFaceWithSunglasses: "😎", confusedFace: "😕",
+  flushedFace: "😳", thinkingFace: "🤔", angry: "😠", smilingFaceWithHorns: "😈", faceWithThermometer: "🤒",
+  facepalm: "🤦", poo: "💩", flexedBiceps: "💪", clappingHands: "👏", raisedHand: "✋",
+  smilingFaceWithHeartEyes: "😍", smilingFaceWithHearts: "🥰", pleadingFace: "🥺", relievedFace: "😌",
+  foldedHands: "🙏", okHand: "👌", signHorns: "🤘", loveYouGesture: "🤟", clownFace: "🤡",
+  partyingFace: "🥳", questionMark: "❓", exclamationMark: "❗", lightBulb: "💡", bomb: "💣",
+  sleepingSymbol: "💤", crossMark: "❌", whiteHeavyCheckMark: "✅", eyes: "👀", handshake: "🤝",
+  hundredPoints: "💯",
+};
 
 export function extractReactions(
   params: Record<string, unknown> | null | undefined,
@@ -243,7 +260,7 @@ export function registerImChatTools(server: McpServer, client: BitrixClient): vo
 
   server.tool(
     "bitrix24_im_message_send",
-    "Send a NEW Bitrix24 IM message. Use this to message a person privately (1-on-1) or post into a group/task chat — it's the send counterpart to bitrix24_im_message_update (edit) and bitrix24_im_message_delete. The message is sent under the webhook owner's identity. For a PRIVATE 1-on-1 message pass the recipient's numeric user ID as dialogId (e.g. '8' for Aleksandr); for a group/task chat pass 'chatNNN'. Returns the new message ID (reuse it with update/delete). FORMATTING — plain text + BBCode only; Bitrix does NOT parse Markdown (**bold**, `backticks`, # headings render literally). Supported: [B]bold[/B], [I]italic[/I], [U]under[/U], [S]strike[/S], [URL=...]text[/URL], [USER=ID]Name[/USER] mentions. For bullet lists put a literal • at the line start — [*]/[LIST] do NOT render in chat (they show as literal «[*]»); no tag exists for inline code/filename, wrap in «…». When attaching a file to a chat (the disk im.disk.file.commit MESSAGE caption), keep the caption to ONE short line and post any long explanation as a SEPARATE following message — captions render in an oversized font, so a multi-paragraph caption becomes a wall of text. To post a comment onto a TASK specifically, prefer bitrix24_task_comment_add (it also shows in the task comment section). DISCLOSURE — the message text MUST end with a final line, on its own, reading exactly «(написано агентом)»: it posts under the human owner's account but is agent-written, and this line discloses that to the reader (owner rule, favor-group). BEFORE SENDING, every time (owner rules, favor-group): (1) read the last messages of this dialog in this same turn with bitrix24_im_chat_messages; a reaction on a message counts as its reply. (2) If the message answers the previous message in an unbroken question-then-answer context, open with the answer: no greeting, no name, no restating of the question. The agent thanks nobody in writing: when someone did work for us (did what we asked, answered a long list, found our mistake), put ✅ or 👍 on their message and write nothing about it, 👍 only where it cannot read as a «да» to a question. In a group chat name a person only when you want an action from them, and never in a reply to that person's own message. (3) Address per person as the «Forms of address» list in the project's CLAUDE.md says; «вы» for anyone absent from that list. (4) Only what the reader needs; never tell them what to do with it, how to answer or by when, and ask with a question or one «пожалуйста», never a bare order (the nine rules in outward-draft §3, «How it reads to a colleague»): no agent process, no history of earlier versions or of mistakes the reader never saw, no recap of what was checked, nothing already answered in the thread. A mistake of ours that the reader saw is owned in one clause. (5) Every lead, deal, contact, task or page id carries its deep link as [URL=…]#NNNNN[/URL]. (6) The Codex selection review from the outward-draft skill has run on this exact text, unless Dmitry waived it for this message. (7) No em-dashes, no hard line wraps: one paragraph per line, a blank line between paragraphs.",
+    "Send a NEW Bitrix24 IM message. Use this to message a person privately (1-on-1) or post into a group/task chat — it's the send counterpart to bitrix24_im_message_update (edit) and bitrix24_im_message_delete. The message is sent under the webhook owner's identity. For a PRIVATE 1-on-1 message pass the recipient's numeric user ID as dialogId (e.g. '8' for Aleksandr); for a group/task chat pass 'chatNNN'. Returns the new message ID (reuse it with update/delete). FORMATTING — plain text + BBCode only; Bitrix does NOT parse Markdown (**bold**, `backticks`, # headings render literally). Supported: [B]bold[/B], [I]italic[/I], [U]under[/U], [S]strike[/S], [URL=...]text[/URL], [USER=ID]Name[/USER] mentions. For bullet lists put a literal • at the line start — [*]/[LIST] do NOT render in chat (they show as literal «[*]»); no tag exists for inline code/filename, wrap in «…». When attaching a file to a chat (the disk im.disk.file.commit MESSAGE caption), keep the caption to ONE short line and post any long explanation as a SEPARATE following message — captions render in an oversized font, so a multi-paragraph caption becomes a wall of text. To post a comment onto a TASK specifically, prefer bitrix24_task_comment_add (it also shows in the task comment section). DISCLOSURE — the message text MUST end with a final line, on its own, reading exactly «(написано агентом)»: it posts under the human owner's account but is agent-written, and this line discloses that to the reader (owner rule, favor-group). BEFORE SENDING, every time (owner rules, favor-group): (1) read the last messages of this dialog in this same turn with bitrix24_im_chat_messages; a reaction on a message counts as its reply. (2) If the message answers the previous message in an unbroken question-then-answer context, open with the answer: no greeting, no name, no restating of the question. The agent thanks nobody in writing: when someone did work for us (did what we asked, answered a long list, found our mistake), put ✅ or 👍 on their message with bitrix24_im_message_react and write nothing about it, 👍 only where it cannot read as a «да» to a question. In a group chat name a person only when you want an action from them, and never in a reply to that person's own message. (3) Address per person as the «Forms of address» list in the project's CLAUDE.md says; «вы» for anyone absent from that list. (4) Only what the reader needs; never tell them what to do with it, how to answer or by when, and ask with a question or one «пожалуйста», never a bare order (the nine rules in outward-draft §3, «How it reads to a colleague»): no agent process, no history of earlier versions or of mistakes the reader never saw, no recap of what was checked, nothing already answered in the thread. A mistake of ours that the reader saw is owned in one clause. (5) Every lead, deal, contact, task or page id carries its deep link as [URL=…]#NNNNN[/URL]. (6) The Codex selection review from the outward-draft skill has run on this exact text, unless Dmitry waived it for this message. (7) No em-dashes, no hard line wraps: one paragraph per line, a blank line between paragraphs.",
     {
       dialogId: z.string().describe("Recipient: numeric user ID as a string for a private 1-on-1 message (e.g. '6'), or 'chatNNN' for a group/task chat"),
       text: z.string().describe("Message text — plain text + BBCode only, NO Markdown. Bullet lines start with • (not [*]). See tool description for the full formatting contract + the file-caption rule."),
@@ -290,6 +307,45 @@ export function registerImChatTools(server: McpServer, client: BitrixClient): vo
         });
         return textResult(response.result === true ? "Updated" : response.result);
       } catch (e) { return errorResult(e); }
+    },
+  );
+
+  server.tool(
+    "bitrix24_im_message_react",
+    "Put a reaction on a Bitrix24 IM chat message, or take one off, as the webhook owner. Works on any message the owner can see, task chat messages included: for a task with a chat, the lowercase 'id' that bitrix24_task_comment_list returns is the message ID. The uppercase 'ID' it returns for an old task without a chat is a forum comment, not a message: never pass it here. Use it to acknowledge help without writing a reply: ✅ (whiteHeavyCheckMark) when someone did what was asked, 👍 (like) only where it cannot read as a «да» to a question. Reactions add up: setting one leaves the owner's other reactions on that message in place, and taking one off removes only that code. Setting a reaction the owner already has, or removing one they do not have, changes nothing and is reported as such. Codes: whiteHeavyCheckMark ✅, like 👍, dislike 👎, eyes 👀, okHand 👌, handshake 🤝, fire 🔥, redHeart ❤️, clappingHands 👏, thinkingFace 🤔, questionMark ❓, exclamationMark ❗, crossMark ❌, and the rest of Bitrix's documented set (" + Object.keys(REACTION_EMOJI).length + " codes in all, camelCase emoji names such as faceWithTearsOfJoy).",
+    {
+      messageId: z.number().int().positive().describe("Numeric ID of the message to react to (from bitrix24_im_chat_messages, or a task comment ID)"),
+      reaction: z.string().regex(/^[A-Za-z]+$/, "A camelCase reaction code such as whiteHeavyCheckMark").describe("Reaction code, e.g. 'whiteHeavyCheckMark' for ✅ or 'like' for 👍"),
+      remove: z.boolean().optional().describe("Take the owner's reaction with this code off the message instead of putting it on (default: false)"),
+    },
+    async (args) => {
+      const reaction = args.reaction as string;
+      const remove = args.remove === true;
+      const shown = REACTION_EMOJI[reaction] ? `${REACTION_EMOJI[reaction]} (${reaction})` : reaction;
+      try {
+        const response = await client.call(remove ? "im.v2.Chat.Message.Reaction.delete" : "im.v2.Chat.Message.Reaction.add", {
+          messageId: args.messageId,
+          reaction,
+        });
+        // the v2 controller wraps its answer: { result: { result: true } }
+        if ((response.result as { result?: unknown } | null)?.result !== true) {
+          return errorResult(`unexpected answer from Bitrix: ${JSON.stringify(response.result)}`);
+        }
+        return textResult(remove ? `Removed ${shown}` : `Set ${shown}`);
+      } catch (e) {
+        if (e instanceof BitrixApiError) {
+          if (!remove && e.code === "REACTION_ALREADY_SET") return textResult(`Already set: ${shown}`);
+          // add answers REACTION_NOT_FOUND for an unknown code; delete answers it for an unknown code and for
+          // one the owner has not set, so only a known code is taken to mean "not set"
+          if (remove && e.code === "REACTION_NOT_FOUND") {
+            return REACTION_EMOJI[reaction]
+              ? textResult(`Not set, nothing removed: ${shown}`)
+              : errorResult(`«${reaction}» is not a known reaction code, or it is not set; nothing removed`);
+          }
+          if (!remove && e.code === "REACTION_NOT_FOUND") return errorResult(`unknown reaction code «${reaction}»`);
+        }
+        return errorResult(e);
+      }
     },
   );
 
