@@ -2,11 +2,12 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { BitrixClient } from "../bitrix-client.js";
 import { textResult, errorResult, zId } from "../types.js";
+import { messageReactions, namedReactions, untypedReactions, type MessageReactions } from "./im-chat.js";
 
 export function registerTaskCommentTools(server: McpServer, client: BitrixClient): void {
   server.tool(
     "bitrix24_task_comment_list",
-    "Read task chat messages (modern B24). In current Bitrix24, all task discussion happens in the task's IM chat (right panel). Legacy forum comments (left panel) are deprecated. This tool reads from IM chat first, falls back to forum comments for old tasks.",
+    "Read task chat messages (modern B24). In current Bitrix24, all task discussion happens in the task's IM chat (right panel). Legacy forum comments (left panel) are deprecated. This tool reads from IM chat first, falls back to forum comments for old tasks. Chat messages carry a 'reactions' object when anyone reacted, keyed by emoji and code as in bitrix24_im_chat_messages; a reaction counts as a reply.",
     {
       taskId: zId.describe("Task ID"),
       limit: z.number().optional().describe("Max messages to return (default: 20)"),
@@ -34,12 +35,20 @@ export function registerTaskCommentTools(server: McpServer, client: BitrixClient
             const users = (result.users as Array<Record<string, unknown>>) ?? [];
             const userMap = new Map(users.map((u) => [String(u.id), u.name ?? u.first_name]));
 
-            const formatted = messages.map((m) => ({
-              id: m.id,
-              author: userMap.get(String(m.author_id)) ?? m.author_id,
-              date: m.date,
-              text: typeof m.text === "string" ? m.text.replace(/<[^>]+>/g, "").replace(/\[[^\]]+\]/g, "").trim() : m.text,
-            }));
+            // typed reactions; a failed lookup leaves the legacy marks, shown without a type since they have none
+            const typed = await messageReactions(client, messages as Array<{ id: number; params?: Record<string, unknown> }>, userMap)
+              .catch((): MessageReactions => new Map());
+            const formatted = messages.map((m) => {
+              const reactions = namedReactions(typed.get(String(m.id)), (id) => userMap.get(id))
+                ?? untypedReactions(m.params as Record<string, unknown> | undefined, (id) => userMap.get(id));
+              return {
+                id: m.id,
+                author: userMap.get(String(m.author_id)) ?? m.author_id,
+                date: m.date,
+                text: typeof m.text === "string" ? m.text.replace(/<[^>]+>/g, "").replace(/\[[^\]]+\]/g, "").trim() : m.text,
+                ...(reactions ? { reactions } : {}),
+              };
+            });
             return textResult(formatted);
           }
         }
