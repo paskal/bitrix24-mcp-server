@@ -14,12 +14,11 @@ type ContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };
 
-// Fetch a chat/disk file's raw bytes via the REST disk.file.get -> DOWNLOAD_URL flow.
-// Reactions live inside message.params keyed by reaction type, each value an array
-// of user ids: params: { LIKE: [8], FILE_ID: [...] }. Bitrix IM ships these seven
-// types (bitrix/modules/im/lib/v2/message/reaction). A reaction is often the whole
-// reply — a 👍 on «дозаполнив?» is a "yes" — so a chat read that drops them misreads
-// the conversation (caught 2026-08-28).
+// A reaction is often the whole reply (a 👍 on «дозаполнив?» is a "yes"), so a chat read that drops
+// reactions or gets their type wrong misreads the conversation (caught 2026-08-28). im.dialog.messages.get
+// marks a reacted message in params under these keys, but files every reaction, whatever its type,
+// under LIKE: a ✅ or a 🔥 reads there as a 👍 (checked 2026-12-13). The keys only tell which messages
+// carry reactions; the types come from messageReactions below.
 export const REACTION_TYPES = ["LIKE", "KISS", "LAUGH", "ANGRY", "CRY", "FACEPALM", "WONDER"] as const;
 
 // The reaction codes of the newer IM reaction set (im.v2.Chat.Message.Reaction.*), with the emoji
@@ -39,18 +38,106 @@ export const REACTION_EMOJI: Readonly<Record<string, string>> = {
   hundredPoints: "💯",
 };
 
-export function extractReactions(
+// Whether a message from im.dialog.messages.get carries any reaction.
+export function hasLegacyReactions(params: Record<string, unknown> | null | undefined): boolean {
+  return REACTION_TYPES.some((type) => {
+    const ids = params?.[type];
+    return Array.isArray(ids) && ids.length > 0;
+  });
+}
+
+// The users the legacy read lists as having reacted to a message, whatever the reaction.
+export function legacyReactors(params: Record<string, unknown> | null | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const type of REACTION_TYPES) {
+    const list = params?.[type];
+    if (Array.isArray(list)) for (const id of list) ids.add(String(id));
+  }
+  return ids;
+}
+
+// A reaction code as shown to the model: the emoji with its code, or the bare code when unknown.
+export function reactionLabel(code: string): string {
+  return REACTION_EMOJI[code] ? `${REACTION_EMOJI[code]} (${code})` : code;
+}
+
+// Reactions by message id, each a map of reaction code to the ids of the users who set it.
+export type MessageReactions = Map<string, Record<string, string[]>>;
+
+interface ContextAnswer {
+  messages?: Array<{ id: number | string }>;
+  reactions?: Array<{
+    messageId: number | string;
+    reactionCounters?: Record<string, number>;
+    reactionUsers?: Record<string, Array<number | string>>;
+  }>;
+  users?: Array<Record<string, unknown>>;
+}
+
+// The largest range one getContext call asks for; Bitrix answered range 100 in full.
+const CONTEXT_RANGE_MAX = 100;
+
+// The typed reactions of a window of messages from im.dialog.messages.get (any order), read with
+// im.v2.Chat.Message.getContext, which answers the messages around one id with their reactions.
+// Only messages with a legacy reaction mark are looked up, so a window without reactions costs no
+// call. Each call is centred on the newest message still unresolved and reaches back over the window
+// below it, so one call covers a window of up to 100 messages. A message the answers do not cover is
+// left out of the map; `names` collects the names of the users in the answers.
+export async function messageReactions(
+  client: BitrixClient,
+  window: Array<{ id: number | string; params?: Record<string, unknown> | null }>,
+  names?: Map<string, unknown>,
+): Promise<MessageReactions> {
+  const out: MessageReactions = new Map();
+  const ids = window.map((m) => Number(m.id)).sort((a, b) => a - b);
+  const pending = new Set(window.filter((m) => hasLegacyReactions(m.params)).map((m) => Number(m.id)));
+  // each pass resolves at least its centre message, so this ends; the cap bounds the calls on a portal that answers oddly
+  for (let pass = 0; pending.size && pass < 10; pass++) {
+    const centre = Math.max(...pending);
+    const lowest = Math.min(...pending);
+    // the window's messages from the lowest pending one up to the centre, plus a margin for messages
+    // the legacy read leaves out
+    const span = ids.filter((id) => id >= lowest && id < centre).length;
+    const resp = await client.call<ContextAnswer>("im.v2.Chat.Message.getContext", { id: centre, range: Math.min(CONTEXT_RANGE_MAX, span + 5) });
+    const answer = resp.result ?? {};
+    for (const u of answer.users ?? []) {
+      if (names && !names.has(String(u.id))) names.set(String(u.id), u.name ?? u.first_name);
+    }
+    // Bitrix lists only the first few users of a reaction; a message whose counters exceed its listed
+    // users is left out, so it reads as of unknown type instead of as a short list passed off as complete
+    const complete = (r: NonNullable<ContextAnswer["reactions"]>[number]) =>
+      Object.entries(r.reactionCounters ?? {}).every(([code, n]) => (r.reactionUsers?.[code]?.length ?? 0) >= n);
+    const typed = new Map((answer.reactions ?? []).filter(complete).map((r) => [String(r.messageId), r.reactionUsers ?? {}]));
+    pending.delete(centre);
+    for (const m of answer.messages ?? []) {
+      const id = String(m.id);
+      pending.delete(Number(id));
+      const entry: Record<string, string[]> = {};
+      for (const [code, list] of Object.entries(typed.get(id) ?? {})) if (list.length) entry[code] = list.map(String);
+      if (Object.keys(entry).length) out.set(id, entry);
+    }
+  }
+  return out;
+}
+
+// A reacted message whose typed reactions could not be read: the users from the legacy marks under
+// one key that says the type is unknown, so a 🔥 or a ✅ is never passed off as a 👍.
+export function untypedReactions(
   params: Record<string, unknown> | null | undefined,
   resolveUser: (id: string) => unknown,
 ): Record<string, unknown[]> | undefined {
-  if (!params) return undefined;
+  if (!hasLegacyReactions(params)) return undefined;
+  return { "type unknown": [...legacyReactors(params)].map((id) => resolveUser(id) ?? id) };
+}
+
+// Reactions for the model: reaction label -> user names, or ids where a name is unknown.
+export function namedReactions(
+  reactions: Record<string, string[]> | undefined,
+  resolveUser: (id: string) => unknown,
+): Record<string, unknown[]> | undefined {
+  if (!reactions) return undefined;
   const out: Record<string, unknown[]> = {};
-  for (const type of REACTION_TYPES) {
-    const ids = params[type];
-    if (Array.isArray(ids) && ids.length) {
-      out[type] = ids.map((id) => resolveUser(String(id)) ?? id);
-    }
-  }
+  for (const [code, ids] of Object.entries(reactions)) out[reactionLabel(code)] = ids.map((id) => resolveUser(id) ?? id);
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -142,7 +229,7 @@ export function registerImChatTools(server: McpServer, client: BitrixClient): vo
 
   server.tool(
     "bitrix24_im_chat_messages",
-    "Read messages from a Bitrix24 IM chat. Use for reading task chats, group chats, or 1-on-1 dialogs. For task chats, the DIALOG_ID is 'chatNNN' where NNN is the task's chatId field. Messages carry a 'reactions' object when anyone reacted ({LIKE: ['Иван Петров'], …}; types LIKE/KISS/LAUGH/ANGRY/CRY/FACEPALM/WONDER) — treat a reaction as a reply: a 👍 on a question is a 'yes', an unanswered message with a reaction is not unanswered. Messages with attachments carry a 'files' array (fileId, name, type, dimensions); image attachments are inlined as viewable images by default so you see what a human reading the chat sees. Non-image files and over-sized images are listed by metadata — fetch them with bitrix24_im_file_get. ⚠️ TEXT FIELDS: 'text' is the display-rendered form with BBCode/HTML stripped — it is LOSSY. A message containing [URL=https://…]#146426[/URL] comes back as bare '#146426', and [USER=…] mentions and [B]bold[/B] are flattened the same way. When the original markup exists, the message also carries 'textRaw' with it intact. NEVER rebuild a message for bitrix24_im_message_update from 'text' — you will silently destroy every link, mention and format in it (caught 2026-07-24: an edited ads report lost all 8 CRM deep links). Edit from 'textRaw', or re-author the BBCode explicitly.",
+    "Read messages from a Bitrix24 IM chat. Use for reading task chats, group chats, or 1-on-1 dialogs. For task chats, the DIALOG_ID is 'chatNNN' where NNN is the task's chatId field. Messages carry a 'reactions' object when anyone reacted, keyed by emoji and reaction code ({'👍 (like)': ['Иван Петров'], '✅ (whiteHeavyCheckMark)': […]}); a key 'type unknown' means the type could not be read. Treat a reaction as a reply: a 👍 on a question is a 'yes', a ✅ acknowledges the message or marks it done depending on what it says, an unanswered message with a reaction is not unanswered. Set or remove a reaction with bitrix24_im_message_react. Messages with attachments carry a 'files' array (fileId, name, type, dimensions); image attachments are inlined as viewable images by default so you see what a human reading the chat sees. Non-image files and over-sized images are listed by metadata — fetch them with bitrix24_im_file_get. ⚠️ TEXT FIELDS: 'text' is the display-rendered form with BBCode/HTML stripped — it is LOSSY. A message containing [URL=https://…]#146426[/URL] comes back as bare '#146426', and [USER=…] mentions and [B]bold[/B] are flattened the same way. When the original markup exists, the message also carries 'textRaw' with it intact. NEVER rebuild a message for bitrix24_im_message_update from 'text' — you will silently destroy every link, mention and format in it (caught 2026-07-24: an edited ads report lost all 8 CRM deep links). Edit from 'textRaw', or re-author the BBCode explicitly.",
     {
       dialogId: z.string().describe("Dialog ID: 'chatNNN' for group/task chats, or user ID as string for 1-on-1"),
       limit: z.number().optional().describe("Max messages to return (default: 20)"),
@@ -186,6 +273,10 @@ export function registerImChatTools(server: McpServer, client: BitrixClient): vo
           return Array.isArray(ids) ? ids.map(String) : [];
         };
 
+        // typed reactions; a failed lookup leaves the legacy marks, shown without a type since they have none
+        const typed = await messageReactions(client, messages as Array<{ id: number; params?: Record<string, unknown> }>, userMap)
+          .catch((): MessageReactions => new Map());
+
         const formatted = messages.map((m) => {
           const attached = messageFileIds(m)
             .map((id) => fileMap.get(id))
@@ -200,10 +291,8 @@ export function registerImChatTools(server: McpServer, client: BitrixClient): vo
           // `text` is display-rendered (BBCode/HTML stripped) and is LOSSY — never feed it back
           // into bitrix24_im_message_update, or links/mentions/bold are silently destroyed.
           // `textRaw` preserves the original markup so an edit can round-trip losslessly.
-          const reactions = extractReactions(
-            m.params as Record<string, unknown> | undefined,
-            (id) => userMap.get(id),
-          );
+          const reactions = namedReactions(typed.get(String(m.id)), (id) => userMap.get(id))
+            ?? untypedReactions(m.params as Record<string, unknown> | undefined, (id) => userMap.get(id));
           const rawText = typeof m.text === "string" ? m.text : undefined;
           const shown = displayText(m.text);
           return {

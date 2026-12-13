@@ -5,7 +5,15 @@ import { newClient, stubFetch, WEBHOOK } from "./support.js";
 
 const OWNER = "1";
 
-interface Msg { id: number; author_id: number; text: string; date?: string; params?: Record<string, unknown> }
+// reactions: code -> user ids, as the typed lookup reports them; the legacy read files them all under LIKE
+interface Msg { id: number; author_id: number; text: string; date?: string; params?: Record<string, unknown>; reactions?: Record<string, number[]> }
+
+// A message as im.dialog.messages.get answers it: every reaction's users under LIKE, whatever the type.
+function legacy(m: Msg): Omit<Msg, "reactions"> {
+  const { reactions, ...rest } = m;
+  const users = [...new Set(Object.values(reactions ?? {}).flat())];
+  return users.length ? { ...rest, params: { ...rest.params, LIKE: users } } : rest;
+}
 
 // A fake dialog: im.dialog.messages.get honours FIRST_ID (newer than), LAST_ID (older than) and LIMIT.
 // With neither, and more unread messages than LIMIT, it answers like Bitrix: from the first unread
@@ -15,9 +23,30 @@ function setup(history: Msg[], unread = 0) {
   const events: Array<{ content: string; meta: Record<string, string> }> = [];
   // runs once, right after the next im.dialog.messages.get answers: a change landing between two reads
   let afterRead: (() => void) | null = null;
+  // the typed reaction lookup: how often it was called, and whether it fails
+  let contextCalls = 0;
+  let contextDown = false;
+  let cap = Infinity;
   const fx = stubFetch((method, params) => {
     if (method === "im.dialog.get") return [200, { result: { name: /^\d+$/.test(String(params.DIALOG_ID)) ? "" : "Объект Лесной" } }];
     if (method === "im.user.get" && String(params.ID) === "2") return [200, { result: { id: 2, name: "Мария" } }];
+    if (method === "im.v2.Chat.Message.getContext") {
+      contextCalls++;
+      if (contextDown) return [500, { error: "INTERNAL", error_description: "down" }];
+      const byId = [...chat].sort((a, b) => a.id - b.id);
+      const at = byId.findIndex((m) => m.id === Number(params.id));
+      const around = byId.slice(Math.max(0, at - Number(params.range)), at + Number(params.range) + 1);
+      return [200, { result: {
+        messages: around.map((m) => ({ id: m.id })),
+        // like Bitrix past its display cap: the counters are full, the user lists cut to `cap`
+        reactions: around.filter((m) => Object.keys(m.reactions ?? {}).length).map((m) => ({
+          messageId: m.id,
+          reactionCounters: Object.fromEntries(Object.entries(m.reactions ?? {}).map(([code, ids]) => [code, ids.length])),
+          reactionUsers: Object.fromEntries(Object.entries(m.reactions ?? {}).map(([code, ids]) => [code, ids.slice(0, cap)])),
+        })),
+        users: [],
+      } }];
+    }
     if (method === "im.dialog.messages.get") {
       const hook = afterRead;
       afterRead = null;
@@ -37,14 +66,21 @@ function setup(history: Msg[], unread = 0) {
       else if (unread > limit) msgs = byId.slice(-unread - 1, -unread + 1);
       else msgs = byId.slice(-limit);
       // a deep copy, so a later change to the chat does not reach into an answer already given
-      return [200, { result: { messages: structuredClone(msgs), users: [{ id: 2, name: "Мария" }, { id: 1, name: "Owner" }] } }];
+      return [200, { result: { messages: structuredClone(msgs.map(legacy)), users: [{ id: 2, name: "Мария" }, { id: 1, name: "Owner" }] } }];
     }
   }
   const notices: Array<{ content: string; meta: Record<string, string> }> = [];
   const watcher = new ChatWatcher(newClient(), async (content, meta) => {
     (meta.event === "subscribed" ? notices : events).push({ content, meta });
   }, OWNER, 3_600_000);
-  return { chat, events, notices, watcher, afterNextRead: (fn: () => void) => { afterRead = fn; }, done: () => { watcher.stop(); fx.restore(); } };
+  return {
+    chat, events, notices, watcher,
+    afterNextRead: (fn: () => void) => { afterRead = fn; },
+    contextCalls: () => contextCalls,
+    setContextDown: (down: boolean) => { contextDown = down; },
+    setCap: (n: number) => { cap = n; },
+    done: () => { watcher.stop(); fx.restore(); },
+  };
 }
 
 test("webhookOwnerId takes the user id from the webhook path", () => {
@@ -138,24 +174,24 @@ const changes = (events: Array<{ content: string; meta: Record<string, string> }
 
 test("another person's reaction on the owner's message is reported; one already there at subscribe is not", async () => {
   const { chat, events, watcher, done } = setup([
-    { id: 10, author_id: 1, text: "готово?", params: { LIKE: [2] } },
+    { id: 10, author_id: 1, text: "готово?", reactions: { like: [2] } },
     { id: 11, author_id: 1, text: "Исправили счётчик" },
   ]);
   try {
     await watcher.subscribe("chat5");
     await watcher.poll();
     assert.equal(events.length, 0, "a reaction present at subscribe is history");
-    chat[1].params = { LIKE: [2] };
+    chat[1].reactions = { whiteHeavyCheckMark: [2] };
     await watcher.poll();
     const got = changes(events);
     assert.equal(got.length, 1);
     assert.deepEqual(got[0].meta, { event: "changes", dialog_id: "chat5", chat_title: "Объект Лесной", message_ids: "11" });
-    assert.equal(got[0].content, "Мария added LIKE on #11 (your message): Исправили счётчик");
+    assert.equal(got[0].content, "Мария added ✅ (whiteHeavyCheckMark) on #11 (your message): Исправили счётчик");
     await watcher.poll();
     assert.equal(changes(events).length, 1, "the same reaction is not reported twice");
-    chat[1].params = {};
+    chat[1].reactions = {};
     await watcher.poll();
-    assert.equal(changes(events)[1].content, "Мария removed LIKE on #11 (your message): Исправили счётчик");
+    assert.equal(changes(events)[1].content, "Мария removed ✅ (whiteHeavyCheckMark) on #11 (your message): Исправили счётчик");
   } finally { done(); }
 });
 
@@ -163,7 +199,7 @@ test("the owner's own reactions and edits are skipped", async () => {
   const { chat, events, watcher, done } = setup([{ id: 10, author_id: 2, text: "вопрос" }, { id: 11, author_id: 1, text: "ответ" }]);
   try {
     await watcher.subscribe("chat5");
-    chat[0].params = { LIKE: [1] };
+    chat[0].reactions = { like: [1] };
     chat[1].text = "ответ, исправленный";
     chat[1].params = { IS_EDITED: "Y" };
     await watcher.poll();
@@ -191,10 +227,10 @@ test("a new message arrives once as a message, and only its reactions as a chang
   const { chat, events, watcher, done } = setup([{ id: 10, author_id: 2, text: "old" }]);
   try {
     await watcher.subscribe("chat5");
-    chat.push({ id: 11, author_id: 2, text: "новое", params: { LIKE: [3] } });
+    chat.push({ id: 11, author_id: 2, text: "новое", reactions: { fire: [3] } });
     await watcher.poll();
     assert.deepEqual(events.map((e) => e.meta.event), ["messages", "changes"]);
-    assert.match(changes(events)[0].content, /^user 3 added LIKE on #11 \(Мария's message\): новое$/);
+    assert.match(changes(events)[0].content, /^user 3 added 🔥 \(fire\) on #11 \(Мария's message\): новое$/);
     chat[1].text = "новое!";
     await watcher.poll();
     assert.equal(changes(events).length, 2, "a later edit of the new message is a change");
@@ -230,7 +266,7 @@ test("a message posted and then edited between polls arrives once, with its late
 });
 
 test("a message removed outright is reported, and the older one sliding into view is not", async () => {
-  const history = Array.from({ length: 51 }, (_, i) => ({ id: i + 1, author_id: 2, text: `m${i + 1}`, params: i === 0 ? { LIKE: [3] } : undefined }));
+  const history = Array.from({ length: 51 }, (_, i) => ({ id: i + 1, author_id: 2, text: `m${i + 1}`, reactions: i === 0 ? { like: [3] } : undefined }));
   const { chat, events, watcher, done } = setup(history);
   try {
     await watcher.subscribe("chat5");
@@ -241,11 +277,12 @@ test("a message removed outright is reported, and the older one sliding into vie
 });
 
 test("a deletion that clears reactions reports the deletion alone", async () => {
-  const { chat, events, watcher, done } = setup([{ id: 10, author_id: 2, text: "вопрос", params: { LIKE: [3] } }]);
+  const { chat, events, watcher, done } = setup([{ id: 10, author_id: 2, text: "вопрос", reactions: { like: [3] } }]);
   try {
     await watcher.subscribe("chat5");
     chat[0].text = "Это сообщение было удалено.";
     chat[0].params = { IS_DELETED: "Y" };
+    chat[0].reactions = {};
     await watcher.poll();
     assert.deepEqual(events.map((e) => e.content), ["Мария deleted #10, which read: вопрос"]);
   } finally { done(); }
@@ -276,4 +313,242 @@ test("a 1-on-1 dialog is titled with the other user's name, not their id", async
   } finally {
     done();
   }
+});
+
+test("a second reaction type from the same person is reported with its type, though the legacy read does not change", async () => {
+  const { chat, events, watcher, done } = setup([{ id: 10, author_id: 1, text: "сделаете?", reactions: { eyes: [2] } }]);
+  try {
+    await watcher.subscribe("chat5");
+    chat[0].reactions = { eyes: [2], whiteHeavyCheckMark: [2] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["Мария added ✅ (whiteHeavyCheckMark) on #10 (your message): сделаете?"]);
+  } finally { done(); }
+});
+
+test("a window without reactions makes no typed lookup", async () => {
+  const { chat, watcher, contextCalls, done } = setup([{ id: 10, author_id: 2, text: "без реакций" }]);
+  try {
+    await watcher.subscribe("chat5");
+    chat.push({ id: 11, author_id: 2, text: "тоже" });
+    await watcher.poll();
+    assert.equal(contextCalls(), 0);
+  } finally { done(); }
+});
+
+test("while the typed lookup fails, a new reaction is reported once without a type", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "готово?" }, { id: 11, author_id: 1, text: "проверьте" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[1].reactions = { fire: [2] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["Мария added a reaction of unknown type on #11 (your message): проверьте"]);
+    setContextDown(false);
+    await watcher.poll();
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content).slice(1), ["Мария reacted with 🔥 (fire) on #11 (your message): проверьте"],
+      "the recovered lookup names the type once");
+  } finally { done(); }
+});
+
+test("a quiet outage keeps the typed state, so a reaction added after it is reported with its type", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "сделаете?", reactions: { eyes: [2] } }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    await watcher.poll();
+    setContextDown(false);
+    chat[0].reactions = { eyes: [2], whiteHeavyCheckMark: [2] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["Мария added ✅ (whiteHeavyCheckMark) on #10 (your message): сделаете?"]);
+  } finally { done(); }
+});
+
+test("subscribing while the lookup fails still reports a later reaction on a message that had none", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([
+    { id: 10, author_id: 1, text: "готово?", reactions: { like: [2] } },
+    { id: 11, author_id: 1, text: "проверьте" },
+  ]);
+  try {
+    setContextDown(true);
+    await watcher.subscribe("chat5");
+    setContextDown(false);
+    // the reaction lands before the first poll that can read types
+    chat[1].reactions = { whiteHeavyCheckMark: [2] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["Мария added ✅ (whiteHeavyCheckMark) on #11 (your message): проверьте"]);
+  } finally { done(); }
+});
+
+test("a message delivered while the lookup fails reports its reactions without a type, then names it once", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 2, text: "old" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat.push({ id: 11, author_id: 2, text: "новое", reactions: { fire: [3] } });
+    await watcher.poll();
+    assert.deepEqual(events.map((e) => e.meta.event), ["messages", "changes"]);
+    assert.equal(changes(events)[0].content, "user 3 added a reaction of unknown type on #11 (Мария's message): новое");
+    setContextDown(false);
+    await watcher.poll();
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content).slice(1), ["user 3 reacted with 🔥 (fire) on #11 (Мария's message): новое"]);
+  } finally { done(); }
+});
+
+test("a deletion during an outage is reported once, with no reaction removal after recovery", async () => {
+  // a second reacted message keeps the window's lookup running, so the outage is felt
+  const { chat, events, watcher, setContextDown, done } = setup([
+    { id: 10, author_id: 2, text: "вопрос", reactions: { like: [3] } },
+    { id: 11, author_id: 1, text: "ответ", reactions: { like: [2] } },
+  ]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[0].text = "Это сообщение было удалено.";
+    chat[0].params = { IS_DELETED: "Y" };
+    chat[0].reactions = {};
+    await watcher.poll();
+    setContextDown(false);
+    await watcher.poll();
+    assert.deepEqual(events.map((e) => e.content), ["Мария deleted #10, which read: вопрос"]);
+  } finally { done(); }
+});
+
+test("a reaction added by someone else as the lookup recovers is reported, after one reported without a type", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "готово?", reactions: { like: [3] } }, { id: 11, author_id: 1, text: "проверьте" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[1].reactions = { fire: [2] };
+    await watcher.poll();
+    setContextDown(false);
+    chat[1].reactions = { fire: [2], like: [3] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), [
+      "Мария added a reaction of unknown type on #11 (your message): проверьте",
+      "Мария reacted with 🔥 (fire) on #11 (your message): проверьте\nuser 3 added 👍 (like) on #11 (your message): проверьте",
+    ]);
+  } finally { done(); }
+});
+
+test("a reaction added and taken back during an outage reports both", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "готово?", reactions: { like: [3] } }, { id: 11, author_id: 1, text: "проверьте" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[1].reactions = { fire: [2] };
+    await watcher.poll();
+    chat[1].reactions = {};
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), [
+      "Мария added a reaction of unknown type on #11 (your message): проверьте",
+      "Мария removed their reactions on #11 (your message): проверьте",
+    ]);
+  } finally { done(); }
+});
+
+test("after subscribing during an outage, a new person's reaction on an already reacted message is reported", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "готово?", reactions: { like: [2] } }]);
+  try {
+    setContextDown(true);
+    await watcher.subscribe("chat5");
+    setContextDown(false);
+    chat[0].reactions = { like: [2], whiteHeavyCheckMark: [3] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["user 3 added ✅ (whiteHeavyCheckMark) on #10 (your message): готово?"]);
+  } finally { done(); }
+});
+
+test("the owner's reaction during an outage does not erase another person's known reactions", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "сделаете?", reactions: { eyes: [2] } }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[0].reactions = { eyes: [2], like: [1] };
+    await watcher.poll();
+    setContextDown(false);
+    chat[0].reactions = { eyes: [2], like: [1], whiteHeavyCheckMark: [2] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["Мария added ✅ (whiteHeavyCheckMark) on #10 (your message): сделаете?"]);
+  } finally { done(); }
+});
+
+test("past Bitrix's user cap the types are unknown, but who left is still reported", async () => {
+  const { chat, events, watcher, setCap, done } = setup([{ id: 10, author_id: 1, text: "объявление", reactions: { like: [2, 3, 4] } }]);
+  try {
+    setCap(2);
+    await watcher.subscribe("chat5");
+    chat[0].reactions = { like: [2, 4] };
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["user 3 removed their reactions on #10 (your message): объявление"]);
+  } finally { done(); }
+});
+
+test("a reaction seen with its type is not reported again when the next lookup fails", async () => {
+  const { chat, events, watcher, setContextDown, afterNextRead, done } = setup([{ id: 10, author_id: 1, text: "готово?", reactions: { like: [2] } }]);
+  try {
+    await watcher.subscribe("chat5");
+    // lands between the legacy read and the typed lookup of the same poll
+    afterNextRead(() => { chat[0].reactions = { like: [2], fire: [3] }; });
+    await watcher.poll();
+    setContextDown(true);
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), ["user 3 added 🔥 (fire) on #10 (your message): готово?"]);
+  } finally { done(); }
+});
+
+test("a second reaction added while the first one's type was unknown is reported once the types are known", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 10, author_id: 1, text: "готово?", reactions: { like: [3] } }, { id: 11, author_id: 1, text: "сделаете?" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[1].reactions = { eyes: [2] };
+    await watcher.poll();
+    chat[1].reactions = { eyes: [2], whiteHeavyCheckMark: [2] };
+    await watcher.poll();
+    setContextDown(false);
+    await watcher.poll();
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), [
+      "Мария added a reaction of unknown type on #11 (your message): сделаете?",
+      "Мария reacted with 👀 (eyes), ✅ (whiteHeavyCheckMark) on #11 (your message): сделаете?",
+    ]);
+  } finally { done(); }
+});
+
+test("a type named after an edit points at the text the reaction was made on", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 9, author_id: 1, text: "раньше", reactions: { like: [3] } }, { id: 10, author_id: 1, text: "Согласовать 100?" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[1].reactions = { like: [2] };
+    await watcher.poll();
+    chat[1].text = "Согласовать 200?";
+    await watcher.poll();
+    setContextDown(false);
+    await watcher.poll();
+    assert.deepEqual(changes(events).map((e) => e.content), [
+      "Мария added a reaction of unknown type on #10 (your message): Согласовать 100?",
+      "Мария now has 👍 (like) on #10 (your message), edited since their first reaction; it read: Согласовать 100?; now: Согласовать 200?",
+    ]);
+  } finally { done(); }
+});
+
+test("after an edit, a reaction added later is not tied to the old wording", async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([{ id: 9, author_id: 1, text: "раньше", reactions: { like: [3] } }, { id: 10, author_id: 1, text: "Согласовать 100?" }]);
+  try {
+    await watcher.subscribe("chat5");
+    setContextDown(true);
+    chat[1].reactions = { eyes: [2] };
+    await watcher.poll();
+    chat[1].text = "Согласовать 200?";
+    chat[1].reactions = { eyes: [2], like: [2] };
+    await watcher.poll();
+    setContextDown(false);
+    await watcher.poll();
+    const last = changes(events).map((e) => e.content).at(-1) ?? "";
+    assert.equal(last, "Мария now has 👀 (eyes), 👍 (like) on #10 (your message), edited since their first reaction; it read: Согласовать 100?; now: Согласовать 200?");
+    assert.doesNotMatch(last, /before it was edited/);
+  } finally { done(); }
 });
