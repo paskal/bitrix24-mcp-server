@@ -77,13 +77,14 @@ class Worker {
   current: Job | null = null;
   private buf = "";
   private nextId = 1;
+  private dead = false;
 
   constructor(
     python: string,
     threads: number,
     private onReady: () => void,
     private onIdle: () => void,
-    private onDeath: (w: Worker) => void,
+    private onDeath: (w: Worker, err: Error, started: boolean) => void,
   ) {
     this.proc = spawn(python, [WORKER_SCRIPT], {
       stdio: ["pipe", "pipe", "pipe"],
@@ -94,7 +95,7 @@ class Worker {
       const s = c.toString().trim();
       if (s) console.error(`[whisper] ${s}`);
     });
-    this.proc.on("exit", () => this.die(new Error("whisper worker exited")));
+    this.proc.on("exit", (code, signal) => this.die(new Error(`whisper worker exited (${signal ?? `code ${code}`})`)));
     this.proc.on("error", (e) => this.die(e));
   }
 
@@ -140,13 +141,16 @@ class Worker {
   }
 
   private die(err: Error): void {
+    if (this.dead) return; // a fatal line is followed by the exit of the same process
+    this.dead = true;
+    const started = this.ready;
     if (this.current) {
       this.current.reject(err);
       this.current = null;
     }
     this.ready = false;
     this.busy = false;
-    this.onDeath(this);
+    this.onDeath(this, err, started);
   }
 }
 
@@ -158,6 +162,9 @@ class TranscriberPool {
   private pythonP: Promise<string> | null = null;
   private workers: Worker[] = [];
   private queue: Job[] = [];
+  // A worker died before it was ready while another one lived: until the queue is empty no
+  // more workers are started beside the living one, since each start loads the whole model.
+  private loadFailed = false;
 
   submit(audioPath: string): Promise<Transcript> {
     return new Promise<Transcript>((resolve, reject) => {
@@ -177,7 +184,10 @@ class TranscriberPool {
   }
 
   private async pump(): Promise<void> {
-    if (!this.queue.length) return;
+    if (!this.queue.length) {
+      this.loadFailed = false;
+      return;
+    }
     let python: string;
     try {
       python = await this.python();
@@ -192,6 +202,7 @@ class TranscriberPool {
       if (!this.queue.length) break;
       if (w.ready && !w.busy) w.assign(this.queue.shift()!);
     }
+    if (this.loadFailed && this.workers.length) return;
     // spawn workers only for work that no existing worker will pick up — never more than
     // are actually needed (busy workers + still-queued jobs), capped at `concurrency`.
     const busy = this.workers.filter((w) => w.busy).length;
@@ -202,9 +213,17 @@ class TranscriberPool {
         this.threads,
         () => void this.pump(), // onReady
         () => void this.pump(), // onIdle
-        (dead) => {
+        (dead, err, started) => {
           this.workers = this.workers.filter((x) => x !== dead);
-          void this.pump();
+          if (started) {
+            void this.pump();
+          } else if (this.workers.length) {
+            this.loadFailed = this.queue.length > 0;
+          } else {
+            // the model did not load and would not load for the next worker either
+            while (this.queue.length) this.queue.shift()!.reject(err);
+            this.loadFailed = false;
+          }
         },
       );
       this.workers.push(w);

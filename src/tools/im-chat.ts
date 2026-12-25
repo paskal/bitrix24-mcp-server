@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BitrixApiError, type BitrixClient } from "../bitrix-client.js";
 import { textResult, errorResult } from "../types.js";
+import { partialPostResult, postFiles } from "../post-files.js";
 
 // Default ceiling on how many images bitrix24_im_chat_messages inlines per read,
 // so a long chat with many attachments doesn't blow up the response.
@@ -501,12 +502,12 @@ export function registerImChatTools(server: McpServer, client: BitrixClient): vo
     },
     async (args) => {
       try {
-        const results: Array<{ file: string; messageId: number; diskFileId: number }> = [];
-        for (const filePath of args.filePaths) {
+        const result = await postFiles(args.filePaths, async (filePath) => {
           const r = await client.postChatFile(args.dialogId, filePath, args.message ?? "");
-          results.push({ file: filePath, messageId: r.messageId, diskFileId: r.diskFileId });
-        }
-        return textResult({ posted: results.length, messages: results });
+          return { file: filePath, messageId: r.messageId, diskFileId: r.diskFileId };
+        });
+        if (result.failed) return partialPostResult(result);
+        return textResult({ posted: result.posted.length, messages: result.posted });
       } catch (e) { return errorResult(e); }
     },
   );

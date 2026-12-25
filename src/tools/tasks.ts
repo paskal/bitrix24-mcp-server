@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { BitrixClient } from "../bitrix-client.js";
 import { TASK_STATUS_MAP, TASK_PRIORITY_MAP, textResult, errorResult, zId } from "../types.js";
+import { partialPostResult, postFiles } from "../post-files.js";
 
 const DEFAULT_TASK_SELECT = [
   "ID", "TITLE", "STATUS", "PRIORITY", "RESPONSIBLE_ID",
@@ -203,14 +204,15 @@ export function registerTaskTools(server: McpServer, client: BitrixClient): void
         const chatId = Number(chatIdRaw);
         if (!chatId) throw new Error(`Task ${args.taskId} has no associated chat ID (got ${JSON.stringify(chatIdRaw)})`);
         // step 2 + 3: for each file, upload then post a single-image message (multi-attach renders broken)
-        const posted: Array<{ messageId: number; diskFileId: number; name: string }> = [];
-        for (const filePath of args.filePaths) {
+        const result = await postFiles(args.filePaths, async (filePath) => {
           const u = await client.uploadFileToFolder(folderId, filePath);
           const { messageId } = await client.postChatMessageWithImage(chatId, args.message, {
             diskFileId: u.diskFileId, name: u.name,
           });
-          posted.push({ messageId, diskFileId: u.diskFileId, name: u.name });
-        }
+          return { messageId, diskFileId: u.diskFileId, name: u.name };
+        });
+        if (result.failed) return partialPostResult(result);
+        const posted = result.posted;
         return textResult({
           ok: true,
           taskId: args.taskId,
