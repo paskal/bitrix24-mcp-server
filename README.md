@@ -2,9 +2,79 @@
 
 An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assistants. Provides 54 tools for managing tasks, CRM entities, call recordings (incl. local transcription), users, workgroups, and Knowledge Base articles via Bitrix24's inbound webhook API.
 
+## Setup
+
+You need Node.js 20 or newer and a Bitrix24 portal where you may create an inbound webhook.
+
+In Bitrix24 the server does everything as the user who creates the webhook. Messages, comments and tasks appear under that person's name, and the assistant sees what that person may see. The optional Knowledge Base has a token of its own.
+
+### 1. Create a webhook
+
+In Bitrix24 open **Developer resources → Common use cases → Other → Inbound webhook** (**Разработчикам → Готовые сценарии → Другое → Входящий вебхук**). If the item is missing, an administrator has to allow you to create webhooks. Select only the permissions you need:
+
+| To work with | Select |
+|---|---|
+| tasks, checklists, stages | `task` |
+| comments on tasks | `task`, `im` |
+| files attached to tasks | `task`, `disk` |
+| images shown in the task's chat | `task`, `im`, `disk` |
+| chats | `im` |
+| files in chats | `im`, `disk` |
+| deals, leads, contacts, activities, timeline notes | `crm` |
+| names of files in e-mails and other activities | `crm`, `disk` |
+| call statistics | `telephony` |
+| call transcription | `telephony`, `disk`; `crm` adds who took the call and its direction |
+| people | `user` |
+| workgroups and projects | `sonet_group` |
+
+Copy the URL, which looks like `https://your-domain.bitrix24.com/rest/USER_ID/SECRET/`. It is a password: anyone who has it can use the portal as that user.
+
+### 2. Connect it, read-only at first
+
+For Claude Code, open a terminal in the project where you want to use Bitrix24. This command waits for you to paste the URL and press Enter, and keeps it out of your shell history:
+
+```bash
+read -rs BITRIX24_WEBHOOK_URL
+```
+
+Then connect the server:
+
+```bash
+claude mcp add bitrix24 --env BITRIX24_WEBHOOK_URL="$BITRIX24_WEBHOOK_URL" READONLY_MODE=1 -- npx -y github:paskal/bitrix24-mcp-server
+```
+
+Other MCP clients take the same command in their configuration file:
+
+```json
+{
+  "mcpServers": {
+    "bitrix24": {
+      "command": "npx",
+      "args": ["-y", "github:paskal/bitrix24-mcp-server"],
+      "env": {
+        "BITRIX24_WEBHOOK_URL": "https://your-domain.bitrix24.com/rest/USER_ID/SECRET/",
+        "READONLY_MODE": "1"
+      }
+    }
+  }
+}
+```
+
+Do not commit the URL. In a `.mcp.json` shared through a repository, write `"${BITRIX24_WEBHOOK_URL}"` and set the variable in your own environment.
+
+`npx` takes the current version of this repository and builds it, so it needs Git, and with npm 12 also the option `--allow-git=root` after `-y`. If your npm configuration sets `ignore-scripts=true`, add `--ignore-scripts=false` there as well, because the build is skipped otherwise; after a failed attempt, delete `~/.npm/_npx` first.
+
+### 3. Check it
+
+Start a new session and ask the assistant for something you granted, such as one of your tasks, deals or chats. An answer, even an empty list, means that the webhook works; the server itself starts with a wrong URL too.
+
+### 4. Allow changes
+
+`READONLY_MODE=1` leaves only the 31 tools that read, or 34 with the Knowledge Base. Without it the assistant has all 50, or 54, and can send messages, edit tasks, delete comments and upload files from your computer. Remove the variable when you want that, and keep your client's confirmation of each tool call on until you trust the result.
+
 ## Tools
 
-### Tasks (7)
+### Tasks (9)
 - `bitrix24_task_list` — list and filter tasks by status, assignee, project, etc.
 - `bitrix24_task_get` — get a single task with full details
 - `bitrix24_task_create` — create a task with title, description, assignee, deadline, priority, tags
@@ -12,10 +82,13 @@ An MCP (Model Context Protocol) server that exposes Bitrix24 REST API to AI assi
 - `bitrix24_task_complete` — mark a task as completed
 - `bitrix24_task_start` — set task status to "in progress"
 - `bitrix24_task_defer` — defer a task
+- `bitrix24_task_attach_file` — attach local files to a task
+- `bitrix24_task_post_image` — post local images into the task's chat, each as a separate message with a preview
 
-### Task Comments (2)
+### Task Comments (4)
 - `bitrix24_task_comment_list` — list comments on a task
 - `bitrix24_task_comment_add` — add a comment (supports BBCode and @mentions)
+- `bitrix24_task_comment_update` / `bitrix24_task_comment_delete` — edit or delete a comment
 
 ### Task Checklists (3)
 - `bitrix24_task_checklist_list` — list checklist items
@@ -90,34 +163,7 @@ Requires the third-party marketplace app [«База знаний и тести�
 
 KB tools are registered only when `KB_API_TOKEN` (or `KB_API_TOKEN_OP_REF`) is set; otherwise they're silently skipped.
 
-## Prerequisites
-
-- Node.js 20+
-- A Bitrix24 portal with an **inbound webhook**
-
-### Creating a Webhook
-
-1. Go to your Bitrix24 portal → **Приложения** → **Разработчикам** → **Готовые сценарии** → **Другое** → **Входящий вебхук**
-2. Select the required scopes:
-   - `task`, `tasks_extended` — task management
-   - `crm` — CRM read access
-   - `user`, `user_basic` — user lookups
-   - `sonet_group` — workgroups/projects
-   - `bizproc` — business processes (optional)
-   - `im` — chat/notifications (optional)
-   - `disk` — files attached to tasks and chats (optional)
-   - `calendar` — calendar (optional)
-   - `telephony` — telephony (optional)
-   - `department` — org structure (optional)
-3. Click **Сохранить** and copy the webhook URL (format: `https://your-domain.bitrix24.ru/rest/USER_ID/SECRET/`)
-
-## Setup
-
-```bash
-git clone <this-repo>
-cd bitrix24-mcp-server
-npm install
-```
+## Configuration
 
 ### Authentication
 
@@ -209,58 +255,11 @@ Both tiers mishear brand names and terms they have not been told about. `B24_SPE
 }
 ```
 
-`B24_FAST_SCRIPT` / `B24_MAX_SCRIPT` override the bundled `scripts/transcribe_fast.py` / `scripts/transcribe_max.py`. Models for all tiers download lazily into `~/.cache/huggingface` on first use.
+`B24_FAST_SCRIPT` / `B24_MAX_SCRIPT` override the bundled `scripts/transcribe_fast.py` / `scripts/transcribe_max.py`. Models download on first use: Whisper and pyannote into `~/.cache/huggingface`, GigaAM into `~/.cache/gigaam`.
 
 If a tier's environment is missing, its tool returns a clear, actionable error (`error_type`: `missing_deps` / `missing_hf_token` / `model_not_approved`) and the rest of the server is unaffected. `bad_vocabulary` means that the vocabulary file cannot be read or is not valid.
 
-## Claude Code Integration
-
-### Option A: Shell wrapper (recommended)
-
-Create a `start.sh` script:
-
-```bash
-#!/bin/sh
-export BITRIX24_WEBHOOK_URL="https://your-domain.bitrix24.ru/rest/USER_ID/SECRET/"
-cd /path/to/bitrix24-mcp-server
-exec npx tsx src/index.ts
-```
-
-```bash
-chmod +x start.sh
-```
-
-Add to your project's `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "bitrix24": {
-      "command": "/path/to/bitrix24-mcp-server/start.sh",
-      "args": []
-    }
-  }
-}
-```
-
-### Option B: Direct command
-
-```json
-{
-  "mcpServers": {
-    "bitrix24": {
-      "command": "npx",
-      "args": ["tsx", "src/index.ts"],
-      "cwd": "/path/to/bitrix24-mcp-server",
-      "env": {
-        "BITRIX24_WEBHOOK_URL": "https://your-domain.bitrix24.ru/rest/USER_ID/SECRET/"
-      }
-    }
-  }
-}
-```
-
-> **Note:** Option B depends on the MCP client correctly passing `env` and resolving `npx` from `PATH`. If it doesn't connect, use Option A.
+## Live events in Claude Code
 
 ### Receiving new chat messages
 
@@ -289,13 +288,13 @@ The same channel carries e-mails filed on CRM owners. Subscribe from the session
 
 An e-mail counts as filed on an owner when it is bound to it, so one that Bitrix24 moves from a lead to the deal made from it is still found. A thread is often filed partly on the lead and partly on the deal, so subscribe to both: an e-mail seen through two subscriptions is delivered once. A subscription on the contact finds only e-mails bound to the contact, which a lead or deal thread often is not. Only mail recorded as a CRM activity arrives: a message sent from a mail client whose mailbox does not save it to the CRM is not reported, though a reply quoting it is. The poll interval is `B24_WATCH_INTERVAL_SEC`, shared with the chats.
 
-### Verify
-
-After restarting Claude Code, run `/mcp` to confirm the server is connected. You should see 50 tools, or 54 if the Knowledge Base token is configured.
-
 ## Development
 
 ```bash
+git clone https://github.com/paskal/bitrix24-mcp-server.git
+cd bitrix24-mcp-server
+npm install          # also compiles to dist/
+npm start            # run from the sources
 npm run typecheck    # type-check without emitting
 npm test             # regression tests (node:test via tsx, no live Bitrix)
 npm run build        # compile to dist/

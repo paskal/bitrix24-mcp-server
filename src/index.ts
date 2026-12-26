@@ -1,4 +1,6 @@
+#!/usr/bin/env node
 import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { BitrixClient } from "./bitrix-client.js";
@@ -50,9 +52,11 @@ if (!kbClient) {
   console.error("KB tools disabled: set KB_API_TOKEN or KB_API_TOKEN_OP_REF to enable (IT-Solution «База знаний» API)");
 }
 
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")) as { version: string };
+
 // claude/channel lets the server push new chat messages and CRM e-mails into a Claude Code session
 const server = new McpServer(
-  { name: "bitrix24", version: "1.0.0" },
+  { name: "bitrix24", version },
   { capabilities: { experimental: { "claude/channel": {} } }, instructions: `${CHANNEL_INSTRUCTIONS} ${CRM_MAIL_INSTRUCTIONS}` },
 );
 

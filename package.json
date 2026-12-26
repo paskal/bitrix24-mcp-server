@@ -2,7 +2,28 @@
   "name": "bitrix24-mcp-server",
   "version": "1.0.0",
   "private": true,
+  "description": "MCP server for a Bitrix24 portal: tasks, CRM, chats, new-message events and local call transcription",
+  "keywords": [
+    "bitrix24",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "crm",
+    "claude"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/paskal/bitrix24-mcp-server.git"
+  },
   "type": "module",
+  "bin": {
+    "bitrix24-mcp-server": "dist/index.js"
+  },
+  "files": [
+    "dist/**/*.js",
+    "scripts/*.py"
+  ],
   "engines": {
     "node": ">=20"
   },
@@ -11,6 +32,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "build": "tsc",
+    "prepare": "node -e \"if (require('fs').existsSync('node_modules/typescript')) require('child_process').execSync('npm run build', { stdio: 'inherit' })\"",
     "inspect": "npx @modelcontextprotocol/inspector tsx src/index.ts"
   },
   "dependencies": {
