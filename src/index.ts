@@ -3,7 +3,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { BitrixClient } from "./bitrix-client.js";
 import { KbClient } from "./kb-client.js";
-import { registerAllTools } from "./tools/index.js";
+import { isHiddenTool, registerAllTools } from "./tools/index.js";
+import { addToolNotes } from "./tool-notes.js";
 import { CHANNEL_INSTRUCTIONS, ChatWatcher, registerChatWatchTools, webhookOwnerId } from "./chat-watch.js";
 import { CRM_MAIL_INSTRUCTIONS, CrmMailWatcher, registerCrmMailWatchTools } from "./crm-mail-watch.js";
 
@@ -55,6 +56,7 @@ const server = new McpServer(
   { capabilities: { experimental: { "claude/channel": {} } }, instructions: `${CHANNEL_INSTRUCTIONS} ${CRM_MAIL_INSTRUCTIONS}` },
 );
 
+const checkToolNotes = addToolNotes(server, (name) => isHiddenTool(name, kbClient !== undefined));
 registerAllTools(server, client, kbClient);
 
 const notify = async (content: string, meta: Record<string, string>) => {
@@ -65,6 +67,7 @@ const watchIntervalMs = Math.min(3600, Math.max(5, Number(process.env.B24_WATCH_
 const watcher = new ChatWatcher(client, notify, webhookOwnerId(webhookUrl), watchIntervalMs);
 registerChatWatchTools(server, watcher);
 registerCrmMailWatchTools(server, new CrmMailWatcher(client, notify, watchIntervalMs));
+checkToolNotes();
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

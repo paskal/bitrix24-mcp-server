@@ -11,9 +11,11 @@ venv that has them. Needs HF_TOKEN env + the pyannote gated models accepted by t
 
 Output: a single JSON object on stdout. On any setup problem it is {"error","error_type"} so the
 MCP can surface a clear, actionable message. error_type ∈
-  missing_hf_token | missing_deps | model_not_approved | bad_args | runtime_error
+  missing_hf_token | missing_deps | model_not_approved | bad_args | bad_vocabulary | runtime_error
 """
-import os, sys, json, re, tempfile
+import os, sys, json, tempfile
+
+import vocabulary
 
 
 def fail(error_type, msg):
@@ -33,20 +35,10 @@ if len(sys.argv) < 2:
     fail("bad_args", "usage: transcribe_max.py <audio-file>")
 audio = sys.argv[1]
 
-DOMAIN = ("мансардное окно, Факро, Велюкс, фальцевая кровля, металлочерепица, снегозадержатели, "
-          "водосток, оклад, профнастил, чердачная лестница, кликфальц, фальцевая кровля")
-# brand normalisation — both engines mangle these; canonical form on the right.
-# applied to BOTH transcripts (Whisper writes "V-LUX", GigaAM writes "вилюкс" — both → Velux).
-BRANDS = {
-    r"\bвилюкс\w*": "Velux", r"\bv[-\s]?lux\b": "Velux", r"\bвелюкс\w*": "Velux",
-    r"\bфакра\b": "Факро", r"\bfakr\w*": "Факро",
-}
-
-
-def brand_normalize(text):
-    for pat, repl in BRANDS.items():
-        text = re.sub(pat, repl, text, flags=re.I)
-    return text
+try:
+    HOTWORDS, normalize = vocabulary.load()
+except ValueError as e:
+    fail("bad_vocabulary", str(e))
 
 try:
     import soundfile as sf
@@ -63,7 +55,7 @@ except Exception as e:  # noqa: BLE001
 def whisper_pass():
     m = WhisperModel("large-v3", "cpu", compute_type="int8")
     segs, _ = m.transcribe(audio, language="ru", beam_size=5,
-                           condition_on_previous_text=False, hotwords=DOMAIN)
+                           condition_on_previous_text=False, hotwords=HOTWORDS)
     return [(float(s.start), float(s.end), s.text.strip()) for s in segs]
 
 
@@ -80,7 +72,7 @@ def gigaam_pass():
         for i in range(0, len(a), 20 * sr):
             sf.write(chunk_wav, a[i:i + 20 * sr], sr)
             parts.append(g.transcribe(chunk_wav))
-    return brand_normalize(" ".join(parts))
+    return normalize(" ".join(parts))
 
 
 def diarize():
@@ -121,9 +113,9 @@ def speaker_at(mid):
     return min(turns, key=lambda x: abs((x[0] + x[1]) / 2 - mid))[2] if turns else "?"
 
 
-segments = [{"start": round(s, 1), "speaker": speaker_at(s + 0.4), "text": brand_normalize(t)} for s, e, t in w]
+segments = [{"start": round(s, 1), "speaker": speaker_at(s + 0.4), "text": normalize(t)} for s, e, t in w]
 print(json.dumps({
-    "whisper_text": brand_normalize(" ".join(t for _, _, t in w)),
+    "whisper_text": normalize(" ".join(t for _, _, t in w)),
     "gigaam_text": g,
     "segments": segments,
     "speakers": sorted({t[2] for t in turns}),

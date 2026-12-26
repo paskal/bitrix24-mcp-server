@@ -44,6 +44,15 @@ function isReadonlyMode(): boolean {
   return v === "1" || v === "true";
 }
 
+// the tools of registerKbTools, there only with a Knowledge Base token
+export const KB_TOOLS = new Set(["kb_article_get", "kb_directory_structure", "kb_article_save", "kb_gpt_ask"]);
+
+// whether a tool of this server is left out of the current session: a writer in read-only mode, or the
+// Knowledge Base tools without a token
+export function isHiddenTool(name: string, kbEnabled: boolean): boolean {
+  return (isReadonlyMode() && READONLY_WRITER_TOOLS.has(name)) || (!kbEnabled && KB_TOOLS.has(name));
+}
+
 export function registerAllTools(server: McpServer, client: BitrixClient, kbClient?: KbClient): void {
   const readonly = isReadonlyMode();
   if (readonly) {

@@ -145,7 +145,7 @@ export function registerCallTranscribeTools(server: McpServer, client: BitrixCli
       "Returns {whisper_text, gigaam_text, segments:[{start,speaker,text}], speakers, reconcile_hint}. " +
       "YOU reconcile: keep Whisper for punctuation/proper-nouns, trust GigaAM where Whisper diverges into non-Russian " +
       "garbage (hallucination), assign Менеджер/Клиент per speaker from content, fix diarization flips — then save with " +
-      "bitrix24_crm_timeline_note_save. Brand names are auto-normalised (V-LUX / вилюкс → Velux, etc.). " +
+      "bitrix24_crm_timeline_note_save. Names are respelled as the server's vocabulary file says, if it has one. " +
       "REQUIRES: a heavy Python env (faster-whisper + gigaam + pyannote.audio + torch) at B24_MAX_PYTHON, and an HF token " +
       "(env HF_TOKEN or B24_HF_TOKEN) whose account has accepted the pyannote gated-model terms. If any of that is " +
       "missing the tool returns a clear, actionable error (error_type: missing_hf_token | missing_deps | " +
@@ -190,7 +190,7 @@ export function registerCallTranscribeTools(server: McpServer, client: BitrixCli
       "punctuation or the max tier's dual-transcript + diarization. The three tiers: fast = GigaAM only " +
       "(this) · default = Whisper large-v3 (slower, punctuated, readable) · max = both + diarization " +
       "reconciled (best, slowest). Audio is decoded LOCALLY (never leaves the machine). Returns " +
-      "{text, engine, responsibleId, direction}; brand names auto-normalised (вилюкс → Velux). " +
+      "{text, engine, responsibleId, direction}; names are respelled as the server's vocabulary file says, if it has one. " +
       "REQUIRES a Python env (gigaam + soundfile + torch) at B24_FAST_PYTHON — if missing, returns a " +
       "clear error (error_type: missing_deps). Does NOT write to Bitrix; save with " +
       "bitrix24_crm_timeline_note_save.",

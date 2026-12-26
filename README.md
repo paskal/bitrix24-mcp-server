@@ -47,9 +47,9 @@ Transcription and note-saving are **separate** — transcribe never writes to Bi
 
 Pick by need: **fast** for the quick gist (cheap, never hallucinates, but rough), **default** for a readable single transcript, **max** for the best possible (dual transcript + diarization the caller reconciles).
 
-- `bitrix24_call_transcribe_fast` — **fast tier.** Single model, **GigaAM v2** (Russian-native RNNT): ~5× real-time on CPU, never hallucinates, gets domain terms right. Raw lowercase / minimal punctuation / no speaker labels. Returns `{text, engine, responsibleId, direction}`. Brand names auto-normalised (вилюкс → Velux). **Requires** a light Python env (gigaam + soundfile + torch) at `B24_FAST_PYTHON`; if missing → `error_type: missing_deps`.
+- `bitrix24_call_transcribe_fast` — **fast tier.** Single model, **GigaAM v2** (Russian-native RNNT): ~5× real-time on CPU, never hallucinates, gets domain terms right. Raw lowercase / minimal punctuation / no speaker labels. Returns `{text, engine, responsibleId, direction}`. Names are respelled as `B24_SPEECH_VOCABULARY_FILE` says, if set. **Requires** a light Python env (gigaam + soundfile + torch) at `B24_FAST_PYTHON`; if missing → `error_type: missing_deps`.
 - `bitrix24_call_transcribe` — **default tier.** Transcribe a call recording **locally and fully offline**. Whisper large-v3, auto-bootstrapping venv, no token. Substitutes for Bitrix's UI-only transcription. Returns **raw, unlabelled** `{text, segments, responsibleId, direction}`. Speaker labelling is the calling model's call (it gets the manager via `responsibleId` and the client's name from the lead).
-- `bitrix24_call_transcribe_max` — **max tier.** The highest-quality pipeline: **GigaAM v2** (RU-native, never hallucinates) + **Whisper large-v3** (`condition_on_previous_text=False` + domain hotwords, for punctuation/proper-nouns) + **pyannote diarization** (speaker turns). Returns **both transcripts + speaker-tagged segments** (`{whisper_text, gigaam_text, segments, speakers, reconcile_hint}`) for the calling model to reconcile into one clean transcript. Brand names auto-normalised (V-LUX / вилюкс → Velux). **Requires** a heavy Python env at `B24_MAX_PYTHON` (faster-whisper + gigaam + pyannote.audio + torch) and an HF token (`HF_TOKEN`/`B24_HF_TOKEN`) whose account accepted the pyannote gated models. Missing any of that → a clear `error_type` (`missing_hf_token` / `missing_deps` / `model_not_approved`) telling you exactly what to fix. See [Call transcription setup](#call-transcription-local--private).
+- `bitrix24_call_transcribe_max` — **max tier.** The highest-quality pipeline: **GigaAM v2** (RU-native, never hallucinates) + **Whisper large-v3** (`condition_on_previous_text=False` + the hotwords of `B24_SPEECH_VOCABULARY_FILE`, for punctuation/proper-nouns) + **pyannote diarization** (speaker turns). Returns **both transcripts + speaker-tagged segments** (`{whisper_text, gigaam_text, segments, speakers, reconcile_hint}`) for the calling model to reconcile into one clean transcript. Names are respelled as `B24_SPEECH_VOCABULARY_FILE` says, if set. **Requires** a heavy Python env at `B24_MAX_PYTHON` (faster-whisper + gigaam + pyannote.audio + torch) and an HF token (`HF_TOKEN`/`B24_HF_TOKEN`) whose account accepted the pyannote gated models. Missing any of that → a clear `error_type` (`missing_hf_token` / `missing_deps` / `model_not_approved`) telling you exactly what to fix. See [Call transcription setup](#call-transcription-local--private).
 - `bitrix24_crm_timeline_note_get` — read the «заметка» on a timeline item (returns text or null). Check before saving.
 - `bitrix24_crm_timeline_note_save` — save the note on a timeline item (e.g. a call), so it appears at the item, not as a loose lead comment. **Anti-clobber safeguard:** default `mode='create'` will **not** overwrite an existing note — it writes your text to a local draft file and returns the existing note + a recommendation, so the caller decides. Re-call with `mode='replace'` (overwrite) or `mode='append'` (keep both). *(writer — hidden in `READONLY_MODE`)*
 
@@ -105,6 +105,7 @@ KB tools are registered only when `KB_API_TOKEN` (or `KB_API_TOKEN_OP_REF`) is s
    - `sonet_group` — workgroups/projects
    - `bizproc` — business processes (optional)
    - `im` — chat/notifications (optional)
+   - `disk` — files attached to tasks and chats (optional)
    - `calendar` — calendar (optional)
    - `telephony` — telephony (optional)
    - `department` — org structure (optional)
@@ -133,6 +134,28 @@ To enable the `kb_*` tools, install [«База знаний и тестиров
 2. **`KB_API_TOKEN_OP_REF`** — a 1Password reference, same format as above
 
 If neither is set, KB tools are silently omitted and the rest of the server runs normally.
+
+### Settings of your own portal (optional)
+
+| Var | Purpose |
+|---|---|
+| `BITRIX24_TOOL_NOTES_FILE` | Your own rules for the agent, added to the descriptions of the tools they concern; see below |
+| `BITRIX24_UPLOAD_FOLDER_ID` | Numeric ID of the disk folder for files attached to tasks; find it with `disk.storage.getlist`, then `disk.storage.getchildren` and `disk.folder.getchildren`. The webhook's user must be allowed to add files there. Without the variable the agent has to pass `folderId` with every `bitrix24_task_attach_file` and `bitrix24_task_post_image` call |
+| `B24_SPEECH_VOCABULARY_FILE` | Names and terms of your trade for the fast and max transcription tiers; see [the max tier](#max-tier--heavy-venv--huggingface-token) |
+
+The notes file is Markdown. Each `##` heading names one or more tools, and the text under it is added to the description of each of them, where the agent sees it when it chooses and calls the tool:
+
+```markdown
+Text before the first heading is a comment.
+
+## bitrix24_im_message_send, bitrix24_task_comment_add
+Read the latest messages of the conversation before writing. End with the line "(written by an AI agent)".
+
+## bitrix24_task_create
+Never set a deadline.
+```
+
+The server does not start when the file cannot be read, when a `##` heading names no tool or an unknown one, when a heading has no text, or when a tool name stands under a heading of another level.
 
 ### Call transcription (local & private)
 
@@ -167,7 +190,7 @@ export B24_FAST_PYTHON=~/.venvs/b24-giga/bin/python
 
 #### Max tier — heavy venv + HuggingFace token
 
-`bitrix24_call_transcribe_max` runs GigaAM + Whisper (with anti-hallucination settings and domain hotwords) + [pyannote](https://github.com/pyannote/pyannote-audio) speaker diarization, and returns both transcripts plus speaker-tagged segments for the calling model to reconcile. It needs everything from the fast tier plus `faster-whisper` and `pyannote.audio` in one environment, and a HuggingFace token whose account has accepted the gated model terms at [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0):
+`bitrix24_call_transcribe_max` runs GigaAM + Whisper (with anti-hallucination settings and your hotwords) + [pyannote](https://github.com/pyannote/pyannote-audio) speaker diarization, and returns both transcripts plus speaker-tagged segments for the calling model to reconcile. It needs everything from the fast tier plus `faster-whisper` and `pyannote.audio` in one environment, and a HuggingFace token whose account has accepted the gated model terms at [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0):
 
 ```bash
 brew install ffmpeg            # or your platform's package manager
@@ -177,9 +200,18 @@ export B24_MAX_PYTHON=~/.venvs/b24-max/bin/python
 export HF_TOKEN=hf_...         # or B24_HF_TOKEN
 ```
 
+Both tiers mishear brand names and terms they have not been told about. `B24_SPEECH_VOCABULARY_FILE` points to a JSON file with the words Whisper should expect (max tier) and the spellings to correct afterwards (both tiers). The patterns are Python regular expressions and ignore letter case:
+
+```json
+{
+  "hotwords": "Bitrix24, Voximplant, smart invoice",
+  "replacements": { "\\bbitrix[-\\s]?24\\b": "Bitrix24" }
+}
+```
+
 `B24_FAST_SCRIPT` / `B24_MAX_SCRIPT` override the bundled `scripts/transcribe_fast.py` / `scripts/transcribe_max.py`. Models for all tiers download lazily into `~/.cache/huggingface` on first use.
 
-If a tier's environment is missing, its tool returns a clear, actionable error (`error_type`: `missing_deps` / `missing_hf_token` / `model_not_approved`) and the rest of the server is unaffected.
+If a tier's environment is missing, its tool returns a clear, actionable error (`error_type`: `missing_deps` / `missing_hf_token` / `model_not_approved`) and the rest of the server is unaffected. `bad_vocabulary` means that the vocabulary file cannot be read or is not valid.
 
 ## Claude Code Integration
 
@@ -298,6 +330,7 @@ src/
   crm-mail-watch.ts   # CRM e-mail subscriptions: polls e-mail activities on owners, pushes new e-mails
   bitrix-client.ts    # REST client with rate limiting (2 req/s) and pagination
   kb-client.ts        # IT-Solution KB API client (optional, activated by token)
+  tool-notes.ts       # adds the portal's own rules to tool descriptions (BITRIX24_TOOL_NOTES_FILE)
   types.ts            # helpers (textResult, errorResult, zId, status/priority maps)
   tools/
     index.ts          # registers all tool modules

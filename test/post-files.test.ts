@@ -88,7 +88,7 @@ test("im_post_file: the answer of a full success is unchanged", async () => {
 test("task_post_image: a failure on the second image reports the first message", async () => {
   const t = setup([2]);
   try {
-    const r = await captureTools(registerTaskTools, t.client)("bitrix24_task_post_image")({ taskId: "1", message: "x", filePaths: [ONE, TWO] });
+    const r = await captureTools(registerTaskTools, t.client)("bitrix24_task_post_image")({ taskId: "1", folderId: 3, message: "x", filePaths: [ONE, TWO] });
     const answer = JSON.parse(textOf(r));
     assert.equal(r.isError, true);
     assert.deepEqual(answer.posted, [{ messageId: 501, diskFileId: 101, name: "one.txt" }]);

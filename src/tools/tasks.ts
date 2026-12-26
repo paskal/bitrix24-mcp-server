@@ -11,6 +11,27 @@ const DEFAULT_TASK_SELECT = [
   "ACCOMPLICES", "AUDITORS", "PARENT_ID",
 ];
 
+// the disk folder an upload goes to when the call names none
+function defaultUploadFolder(): number | undefined {
+  const value = process.env.BITRIX24_UPLOAD_FOLDER_ID;
+  if (!value) return undefined;
+  if (!/^[1-9]\d*$/.test(value)) throw new Error(`BITRIX24_UPLOAD_FOLDER_ID='${value}' is not the number of a disk folder`);
+  return Number(value);
+}
+
+function uploadFolderHelp(): string {
+  const id = defaultUploadFolder();
+  return id
+    ? `Disk folder ID to upload to. Default ${id}. Override only if you need the file in a specific workgroup folder.`
+    : "Disk folder ID to upload to. Required: this server has no default folder (BITRIX24_UPLOAD_FOLDER_ID).";
+}
+
+function uploadFolder(asked?: number): number {
+  const id = asked ?? defaultUploadFolder();
+  if (!id) throw new Error("folderId is required: this server has no default folder (BITRIX24_UPLOAD_FOLDER_ID)");
+  return id;
+}
+
 function formatTask(t: Record<string, unknown>): Record<string, unknown> {
   return {
     ...t,
@@ -148,12 +169,12 @@ export function registerTaskTools(server: McpServer, client: BitrixClient): void
     {
       taskId: zId.describe("Task ID"),
       filePath: z.string().describe("Absolute local path to the file to upload (e.g. /tmp/brief.docx)"),
-      folderId: z.number().optional().describe("Disk folder ID to upload to. Default 732896 (shared 'Блог' folder, verified writable for user 854). Override only if you need the file in a specific workgroup folder."),
+      folderId: z.number().optional().describe(uploadFolderHelp()),
       fileName: z.string().optional().describe("Override the file name visible in B24. Defaults to basename(filePath)."),
     },
     async (args) => {
       try {
-        const folderId = args.folderId ?? 732896;
+        const folderId = uploadFolder(args.folderId);
         // step 1+2: upload to disk
         const uploaded = await client.uploadFileToFolder(folderId, args.filePath, args.fileName);
         // step 3a: read existing UF_TASK_WEBDAV_FILES (replace-semantics — must merge, not clobber)
@@ -185,16 +206,16 @@ export function registerTaskTools(server: McpServer, client: BitrixClient): void
 
   server.tool(
     "bitrix24_task_post_image",
-    "Post chat message(s) to a Bitrix24 task with images that render INLINE as thumbnails (not just filename links). Use this for screenshots, design mockups, photo evidence — anything where the reader should see the image without clicking through. Each local file path is uploaded to disk, then a SEPARATE chat message is posted per image (Bitrix renders multi-image single-messages with broken second-image placeholders — verified 2026-05-19). The same `message` caption is reused on each image's message; if you want per-image captions, call this tool once per image with a distinct message. Returns array of IM message IDs (one per image). Files are saved to B24 disk (folder 732896 by default) so they're permanently accessible, but NOT added to UF_TASK_WEBDAV_FILES — for that, use `bitrix24_task_attach_file` separately.",
+    "Post chat message(s) to a Bitrix24 task with images that render INLINE as thumbnails (not just filename links). Use this for screenshots, design mockups, photo evidence — anything where the reader should see the image without clicking through. Each local file path is uploaded to disk, then a SEPARATE chat message is posted per image (Bitrix renders multi-image single-messages with broken second-image placeholders — verified 2026-05-19). The same `message` caption is reused on each image's message; if you want per-image captions, call this tool once per image with a distinct message. Returns array of IM message IDs (one per image). Files are saved to B24 disk so they're permanently accessible, but NOT added to UF_TASK_WEBDAV_FILES — for that, use `bitrix24_task_attach_file` separately.",
     {
       taskId: zId.describe("Task ID to post into"),
       message: z.string().describe("Caption posted above each image. Same text on every message. Supports BBCode ([B]…[/B], [URL=…]…[/URL], [USER=ID]Name[/USER]). For distinct per-image captions, call this tool multiple times with single-element filePaths arrays."),
       filePaths: z.array(z.string()).min(1).describe("Array of absolute local paths to image files (PNG / JPG / WebP). One message posted per file."),
-      folderId: z.number().optional().describe("Disk folder ID for upload. Default 732896 (shared 'Блог' folder, verified writable for user 854)."),
+      folderId: z.number().optional().describe(uploadFolderHelp()),
     },
     async (args) => {
       try {
-        const folderId = args.folderId ?? 732896;
+        const folderId = uploadFolder(args.folderId);
         // step 1: fetch task to get its chat ID
         const taskResp = await client.call<{ task: Record<string, unknown> }>("tasks.task.get", {
           taskId: parseInt(args.taskId), select: ["ID", "CHAT_ID"],

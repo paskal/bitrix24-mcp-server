@@ -34,11 +34,10 @@ export function registerCrmActivityTools(server: McpServer, client: BitrixClient
       "the price is routinely in the attached PDF while the email body says only «направляю расчёт». " +
       "Inline Outlook signature logos (image001.png and similar) are classified as signature_image and carry no meaning. " +
       "CALL TRANSCRIPTS: the activity record itself has no transcript field (DESCRIPTION/PROVIDER_DATA are empty on calls, " +
-      "and Bitrix's own BitrixGPT call scoring is UI-only), but this portal runs a local speech-to-text pipeline that " +
-      "writes finished transcripts into the call's TIMELINE NOTE. So a missing transcript here does NOT mean there is none: " +
+      "and Bitrix's own BitrixGPT call scoring is UI-only). A transcript may be saved in the call's TIMELINE NOTE, as " +
+      "bitrix24_crm_timeline_note_save does, so a missing transcript here does NOT mean there is none: " +
       "check bitrix24_crm_timeline_note_get (itemId = the call activity ID) before concluding anything about a call, then " +
-      "fall back to bitrix24_crm_timeline_comment_list. Coverage of the note pipeline is partial (~16% of call activities, " +
-      "skewed to longer calls), so an absent note is not evidence that no conversation happened. " +
+      "fall back to bitrix24_crm_timeline_comment_list. An absent note is not evidence that no conversation happened. " +
       "For call duration/direction/recording-file-id use bitrix24_voximplant_statistic_get, which is authoritative over " +
       "anything written in a note header.",
     {
@@ -101,9 +100,9 @@ export function registerCrmActivityTools(server: McpServer, client: BitrixClient
       "Key fields: CALL_DURATION (seconds), CALL_TYPE (1=outbound, 2=inbound), CALL_START_DATE, " +
       "PHONE_NUMBER, PORTAL_USER_ID (the manager), RECORD_FILE_ID (the audio recording's disk file id, null if not recorded), " +
       "CALL_FAILED_CODE (200=answered, 304=missed), CALL_VOTE, REST_APP_NAME (the telephony connector). " +
-      "TRANSCRIPT_ID / TRANSCRIPT_PENDING stay null/'N' on this portal (re-verified 2026-07-28 across the 50 most recent " +
-      "calls): Bitrix's own transcription and BitrixGPT scoring are UI-only CoPilot features, not exposed via REST. " +
-      "To understand a call, first check the local pipeline's transcript in the timeline note " +
+      "TRANSCRIPT_ID is the id of a transcript attached to the call in Bitrix (null if there is none), TRANSCRIPT_PENDING is " +
+      "'Y' while one is being made; this tool does not return its text. " +
+      "To understand a call, first check for a transcript in the timeline note " +
       "(bitrix24_crm_timeline_note_get, itemId = CRM_ACTIVITY_ID); only if there is none, download the recording " +
       "(RECORD_FILE_ID) and transcribe it with bitrix24_call_transcribe. " +
       "This method is the authority on direction and duration — a note header that disagrees is wrong.",

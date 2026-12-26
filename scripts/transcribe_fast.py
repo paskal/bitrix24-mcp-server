@@ -10,9 +10,11 @@ Single light dep set: gigaam + soundfile + torch (no pyannote, no HF token, no w
 B24_FAST_PYTHON at a venv that has them.
 
 Output: a single JSON object on stdout. On any setup problem it is {"error","error_type"} so the
-MCP can surface a clear message. error_type ∈ missing_deps | bad_args | runtime_error
+MCP can surface a clear message. error_type ∈ missing_deps | bad_args | bad_vocabulary | runtime_error
 """
-import os, sys, json, re, tempfile
+import os, sys, json, tempfile
+
+import vocabulary
 
 
 def fail(error_type, msg):
@@ -24,18 +26,10 @@ if len(sys.argv) < 2:
     fail("bad_args", "usage: transcribe_fast.py <audio-file>")
 audio = sys.argv[1]
 
-# brand normalisation — GigaAM writes "вилюкс"/"факра"; canonical form on the right.
-BRANDS = {
-    r"\bвилюкс\w*": "Velux", r"\bv[-\s]?lux\b": "Velux", r"\bвелюкс\w*": "Velux",
-    r"\bфакра\b": "Факро", r"\bfakr\w*": "Факро",
-}
-
-
-def brand_normalize(text):
-    for pat, repl in BRANDS.items():
-        text = re.sub(pat, repl, text, flags=re.I)
-    return text
-
+try:
+    _, normalize = vocabulary.load()
+except ValueError as e:
+    fail("bad_vocabulary", str(e))
 
 try:
     import soundfile as sf
@@ -59,7 +53,7 @@ try:
         for i in range(0, len(a), 20 * sr):
             sf.write(chunk_wav, a[i:i + 20 * sr], sr)
             parts.append(g.transcribe(chunk_wav))
-    text = brand_normalize(" ".join(p for p in parts if p).strip())
+    text = normalize(" ".join(p for p in parts if p).strip())
 except Exception as e:  # noqa: BLE001
     fail("runtime_error", f"fast pipeline failed: {e}")
 
