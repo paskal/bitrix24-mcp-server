@@ -8,10 +8,11 @@ const OWNER = "1";
 // reactions: code -> user ids, as the typed lookup reports them; the legacy read files them all under LIKE
 interface Msg { id: number; author_id: number; text: string; date?: string; params?: Record<string, unknown>; reactions?: Record<string, number[]> }
 
-// A message as im.dialog.messages.get answers it: every reaction's users under LIKE, whatever the type.
+// A message as im.dialog.messages.get answers it: every reaction's users under LIKE, whatever the type,
+// and none on a deleted message, whose reactions getContext still lists.
 function legacy(m: Msg): Omit<Msg, "reactions"> {
   const { reactions, ...rest } = m;
-  const users = [...new Set(Object.values(reactions ?? {}).flat())];
+  const users = m.params?.IS_DELETED === "Y" ? [] : [...new Set(Object.values(reactions ?? {}).flat())];
   return users.length ? { ...rest, params: { ...rest.params, LIKE: users } } : rest;
 }
 
@@ -285,6 +286,51 @@ test("a deletion that clears reactions reports the deletion alone", async () => 
     chat[0].reactions = {};
     await watcher.poll();
     assert.deepEqual(events.map((e) => e.content), ["Мария deleted #10, which read: вопрос"]);
+  } finally { done(); }
+});
+
+for (const [label, deletedAtSubscribe] of [["deleted while watched", false], ["already deleted at subscribe", true]] as const) test(`the reactions of a message ${label} are not reported as the typed lookup fails and recovers`, async () => {
+  const { chat, events, watcher, setContextDown, done } = setup([
+    { id: 10, author_id: 2, text: "вопрос", reactions: { like: [3] } },
+    { id: 11, author_id: 1, text: "ответ", reactions: { like: [2] } },
+  ]);
+  const remove = () => {
+    chat[0].text = "Это сообщение было удалено.";
+    chat[0].params = { IS_DELETED: "Y" };
+  };
+  try {
+    if (deletedAtSubscribe) remove();
+    await watcher.subscribe("chat5");
+    remove();
+    await watcher.poll();
+    for (const down of [true, false]) {
+      setContextDown(down);
+      await watcher.poll();
+    }
+    assert.deepEqual(events.map((e) => e.content), deletedAtSubscribe ? [] : ["Мария deleted #10, which read: вопрос"]);
+  } finally { done(); }
+});
+
+test("a message posted, reacted to and deleted between polls reports no reactions", async () => {
+  const { chat, events, watcher, done } = setup([{ id: 10, author_id: 1, text: "ответ", reactions: { like: [2] } }]);
+  try {
+    await watcher.subscribe("chat5");
+    chat.push({ id: 11, author_id: 2, text: "Это сообщение было удалено.", params: { IS_DELETED: "Y" }, reactions: { like: [3] } });
+    await watcher.poll();
+    assert.deepEqual(events.map((e) => [e.meta.event, e.content]), [["messages", "#11 Мария, : Это сообщение было удалено."]]);
+  } finally { done(); }
+});
+
+test("a deleted message that later leaves the chat is not reported again", async () => {
+  const { chat, events, watcher, done } = setup([{ id: 10, author_id: 2, text: "первое" }, { id: 11, author_id: 2, text: "лишнее" }]);
+  try {
+    await watcher.subscribe("chat5");
+    chat[1].text = "Это сообщение было удалено.";
+    chat[1].params = { IS_DELETED: "Y" };
+    await watcher.poll();
+    chat.splice(1, 1);
+    await watcher.poll();
+    assert.deepEqual(events.map((e) => e.content), ["Мария deleted #11, which read: лишнее"]);
   } finally { done(); }
 });
 

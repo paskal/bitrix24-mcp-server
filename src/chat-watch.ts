@@ -290,10 +290,12 @@ export class ChatWatcher {
       if (baseline) continue;
       const found: string[] = [];
       const whose = this.isOwner(now.author) ? "your message" : `${name(now.author)}'s message`;
-      if (before && !before.deleted && now.deleted) {
-        // a deletion may clear the reactions too; the deletion alone is the news
-        if (!this.isOwner(now.author)) found.push(`${name(now.author)} deleted #${id}, which read: ${excerpt(before.text, 200)}`);
-        report(id, found);
+      if (now.deleted) {
+        // the deletion is the last news of a message: the legacy read hides its reactions while the typed
+        // lookup still lists them, so a failed lookup would read as a removal and the next as an addition
+        if (before && !before.deleted && !this.isOwner(now.author)) {
+          report(id, [`${name(now.author)} deleted #${id}, which read: ${excerpt(before.text, 200)}`]);
+        }
         continue;
       }
       if (before && before.text !== now.text && !this.isOwner(now.author)) {
@@ -334,7 +336,7 @@ export class ChatWatcher {
     // a seen message inside the window's range that is gone was removed outright, not marked deleted
     const floor = window.length ? Number(window[0].id) : Infinity;
     for (const [id, before] of seen) {
-      if (Number(id) < floor || Number(id) > lastId || next.has(id) || this.isOwner(before.author)) continue;
+      if (Number(id) < floor || Number(id) > lastId || next.has(id) || before.deleted || this.isOwner(before.author)) continue;
       report(id, [`${name(before.author)}'s message #${id} was removed, which read: ${excerpt(before.text, 200)}`]);
     }
     return { next, lines, ids };
